@@ -15,9 +15,11 @@ struct ConversationView: View {
     /// This view, to the conversation it follows.
     @State private var watcher = UUID()
     @State private var media: ThreadMediaSource
+    @State private var composer: ComposerModel
 
     init(conversation: Conversation) {
         self.conversation = conversation
+        _composer = State(initialValue: ComposerModel(conversation: conversation))
         _media = State(initialValue: ThreadMediaSource {
             ThreadMedia.items(in: conversation.blocks, sent: ThreadList.sentImagePaths(in: conversation))
         })
@@ -42,8 +44,11 @@ struct ConversationView: View {
             .overlay { ThreadEmptyState(conversation: conversation) }
             .overlay(alignment: .bottom) { ScrollToBottomButton(conversation: conversation, scroll: scroll) }
             .composerBar {
-                ConversationComposerBar(conversation: conversation, crease: crease, keyboardUp: keyboardUp)
+                ConversationComposerBar(conversation: conversation, composer: composer, crease: crease, keyboardUp: keyboardUp)
             }
+            #if os(macOS)
+            .modifier(ConversationImageDrop(model: composer))
+            #endif
             .sensoryFeedback(.impact(weight: .light), trigger: conversation.prompt != nil)
             #if os(iOS)
             .onGeometryChange(for: CreaseFit.Area.self) { CreaseFit.area($0) } action: { new in withAnimation(Motion.gentle) { area = new } }

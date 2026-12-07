@@ -16,8 +16,8 @@ struct Composer: View {
 
     private let control = ChatStyle.control
 
-    init(conversation: Conversation) {
-        _model = State(initialValue: ComposerModel(conversation: conversation))
+    init(model: ComposerModel) {
+        _model = State(initialValue: model)
     }
 
     private var conversation: Conversation { model.conversation }

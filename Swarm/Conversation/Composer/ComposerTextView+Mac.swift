@@ -4,6 +4,7 @@ import AppKit
 /// The composer's text field on the Mac: an NSTextView with the same interface as the iOS one.
 /// Grows to `maxLines`, then scrolls; Return makes a new line and Command-Return sends.
 struct ComposerTextView: NSViewRepresentable {
+    @Environment(\.imageDropHandler) private var imageDropHandler
     @Binding var text: String
     @Binding var focused: Bool
     var placeholder: String
@@ -81,6 +82,7 @@ struct ComposerTextView: NSViewRepresentable {
         view.isAutomaticTextReplacementEnabled = false
         view.placeholder = placeholder
         view.onPasteImage = onPasteImage
+        view.onImageDrop = imageDropHandler
         view.onSubmit = onSubmit
         view.suggestion = suggestion
         view.completion = completion
@@ -95,6 +97,7 @@ struct ComposerTextView: NSViewRepresentable {
         guard let view = scroll.documentView as? ComposerNSTextView else { return }
         context.coordinator.parent = self
         view.onPasteImage = onPasteImage
+        view.onImageDrop = imageDropHandler
         if view.placeholder != placeholder { view.placeholder = placeholder }
         view.onSubmit = onSubmit
         view.suggestion = suggestion

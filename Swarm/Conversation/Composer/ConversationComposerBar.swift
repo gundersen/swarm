@@ -4,6 +4,7 @@ import SwiftUI
 /// lifted clear of the Duo's crease and the keyboard.
 struct ConversationComposerBar: View {
     let conversation: Conversation
+    let composer: ComposerModel
     /// Where the composer goes on a folded Duo, so it never sits on the crease.
     let crease: CreaseFit
     /// While it's down, the usage line sits in the home indicator's band.
@@ -19,7 +20,7 @@ struct ConversationComposerBar: View {
                 TodoStrip(todos: conversation.todos)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
-            Composer(conversation: conversation)
+            Composer(model: composer)
                 .environment(\.composerSingleRow, crease.compact)
             if !crease.compact, conversation.usage != nil || conversation.hasBackgroundWork || conversation.modelName != nil {
                 HStack(alignment: .center, spacing: Space.s) {
