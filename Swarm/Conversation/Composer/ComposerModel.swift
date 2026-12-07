@@ -13,6 +13,7 @@ final class ComposerModel {
     let personalData = PersonalDataChecker()
     let voice = VoiceInput()
     var sendError: String?
+    var receivingImages = 0
     private(set) var hapticTrigger = 0
     /// Bumped when a send is held back for what the check found.
     private(set) var nudge = 0
@@ -45,7 +46,7 @@ final class ComposerModel {
             : "Reply to \(conversation.agent.shortName)"
     }
     var canSend: Bool {
-        !attachments.uploading && (!isEmpty || !attachments.uploadedPaths.isEmpty || suggestion != nil)
+        receivingImages == 0 && !attachments.uploading && (!isEmpty || !attachments.uploadedPaths.isEmpty || suggestion != nil)
     }
     var showsStop: Bool { isEmpty && attachments.isEmpty && conversation.working }
 
