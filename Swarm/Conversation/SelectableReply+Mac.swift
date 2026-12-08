@@ -11,17 +11,19 @@ struct SelectableReply: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSTextView {
         // Native NSTextTable blocks and their measured heights use the same TextKit 1 layout.
-        let view = NSTextView(usingTextLayoutManager: false)
+        let view = ReplyTextView(usingTextLayoutManager: false)
         view.isEditable = false
         view.isSelectable = true
         view.isRichText = true
         view.drawsBackground = false
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
-        view.textContainer?.widthTracksTextView = false
+        // SwiftUI alone sets the frame; the text is laid out at exactly that width and never drawn outside it.
+        view.textContainer?.widthTracksTextView = true
+        view.textContainer?.heightTracksTextView = false
         view.isHorizontallyResizable = false
-        view.isVerticallyResizable = true
-        view.autoresizingMask = [.width]
+        view.isVerticallyResizable = false
+        view.clipsToBounds = true
         view.delegate = context.coordinator
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return view
@@ -30,33 +32,70 @@ struct SelectableReply: NSViewRepresentable {
     func updateNSView(_ view: NSTextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.openURL = openURL
-        guard coordinator.source != source || coordinator.size != size || coordinator.finding != finding else { return }
-        let rendered = NativeReplyMarkdown.render(source, size: size, finding: finding)
+        let content = Coordinator.Content(source: source, size: size, finding: finding)
+        guard coordinator.shown != content else { return }
+        let rendered = coordinator.rendered(content)
         let selections = view.selectedRanges.map {
             NSValue(range: NativeReplyMarkdown.selection($0.rangeValue, from: view.string, to: rendered.string))
         }
         view.textStorage?.setAttributedString(rendered)
         view.selectedRanges = selections
-        coordinator.source = source
-        coordinator.size = size
-        coordinator.finding = finding
+        coordinator.shown = content
         view.invalidateIntrinsicContentSize()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: NSTextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite, width > 0,
-              let container = view.textContainer, let layout = view.layoutManager else { return nil }
-        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        layout.ensureLayout(for: container)
-        return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let content = Coordinator.Content(source: source, size: size, finding: finding)
+        return CGSize(width: width, height: context.coordinator.height(of: content, width: width))
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
-        var source: String?
-        var size: CGFloat?
-        var finding: String?
+        struct Content: Hashable {
+            let source: String
+            let size: CGFloat
+            let finding: String?
+        }
+
+        var shown: Content?
         var openURL: OpenURLAction
-        init(openURL: OpenURLAction) { self.openURL = openURL }
+        private var cachedRender: (content: Content, text: NSAttributedString)?
+        private var heights: [CGFloat: CGFloat] = [:]
+        private var heightsContent: Content?
+        // Measuring uses its own TextKit 1 stack, so a width SwiftUI only asks about never re-lays out the live view.
+        private let storage = NSTextStorage()
+        private let layout = NSLayoutManager()
+        private let container = NSTextContainer(size: NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude))
+        private var measuredContent: Content?
+
+        init(openURL: OpenURLAction) {
+            self.openURL = openURL
+            super.init()
+            container.lineFragmentPadding = 0
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+        }
+
+        func rendered(_ content: Content) -> NSAttributedString {
+            if let cachedRender, cachedRender.content == content { return cachedRender.text }
+            let text = NativeReplyMarkdown.render(content.source, size: content.size, finding: content.finding)
+            cachedRender = (content, text)
+            return text
+        }
+
+        func height(of content: Content, width: CGFloat) -> CGFloat {
+            if heightsContent != content || heights.count > 64 { heights = [:]; heightsContent = content }
+            if let height = heights[width] { return height }
+            if measuredContent != content {
+                storage.setAttributedString(rendered(content))
+                measuredContent = content
+            }
+            container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+            layout.ensureLayout(for: container)
+            let height = ceil(layout.usedRect(for: container).height)
+            heights[width] = height
+            return height
+        }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             if let url = link as? URL { openURL(url) }
@@ -64,5 +103,14 @@ struct SelectableReply: NSViewRepresentable {
             // All links go through the conversation's path and external URL policy.
             return true
         }
+    }
+}
+
+/// Keeps the reply's text laid out at the width of the frame SwiftUI gives it.
+final class ReplyTextView: NSTextView {
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        guard let container = textContainer, container.containerSize.width != newSize.width else { return }
+        container.containerSize = NSSize(width: newSize.width, height: .greatestFiniteMagnitude)
     }
 }
