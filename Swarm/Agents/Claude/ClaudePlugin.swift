@@ -9,6 +9,7 @@ struct ClaudePlugin: AgentPlugin {
     let command = "claude"
     let mark = AgentMark.drawn { ClaudeMark.image(size: $0) }
     var transcripts: (any TranscriptSource)? { ClaudeTranscripts() }
+    func resumeCommand(conversation: String) -> String? { "claude --resume \(shellQuoted(conversation))" }
 
     /// Claude Code sets its process title to its version, e.g. 2.1.332.
     func matches(process: String) -> Bool {
