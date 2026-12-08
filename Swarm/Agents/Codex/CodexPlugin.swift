@@ -7,6 +7,7 @@ struct CodexPlugin: AgentPlugin {
     let name = "Codex"
     let shortName = "Codex"
     let command = "codex"
+    func resumeCommand(conversation: String) -> String? { "codex resume \(shellQuoted(conversation))" }
     let mark = AgentMark.symbol("chevron.left.forwardslash.chevron.right")
     var transcripts: (any TranscriptSource)? { CodexTranscripts() }
 

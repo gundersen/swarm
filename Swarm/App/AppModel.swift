@@ -314,11 +314,17 @@ final class AppModel {
     /// `origin` is the session it was started from, whose group it joins.
     func startSession(name: String, directory: String?, agent: (any AgentPlugin)? = nil, createFolder: Bool = false,
                       from origin: String? = nil, host: Host) {
+        startSession(name: name, directory: directory, run: agent?.command, createFolder: createFolder, from: origin, host: host)
+    }
+
+    /// Starts or attaches a tmux session, typing `run` into its shell when it's new.
+    func startSession(name: String, directory: String?, run: String?, createFolder: Bool = false,
+                      from origin: String? = nil, host: Host) {
         let clean = SessionStore.sanitize(name)
         guard !clean.isEmpty else { return }
         let existing = sessions.sessions.contains { $0.host == host.name && $0.socket == nil && $0.name == clean }
         if !existing { discardState(for: TmuxSession.id(host: host.name, socket: nil, name: clean)) }
-        let (_, id) = terminals.newSession(name: clean, directory: directory, run: agent?.command,
+        let (_, id) = terminals.newSession(name: clean, directory: directory, run: run,
                                            createFolder: createFolder && !existing,
                                            host: host, fontSize: prefs.fontSize)
         if let origin, origin != id {
@@ -331,6 +337,12 @@ final class AppModel {
             try? await Task.sleep(for: Timing.newSessionListDelay)
             await sessions.refresh()
         }
+    }
+
+    /// Starts the session ended last again, in its folder, with its agent on the same conversation.
+    func reopenClosedSession() {
+        guard let closed = closedSessions.pop(), let host = hosts.host(named: closed.host) else { return }
+        startSession(name: closed.name, directory: closed.path, run: closed.run, host: host)
     }
 
     /// Shells outside tmux, oldest first. Not saved: they end with the app.
@@ -363,7 +375,11 @@ final class AppModel {
         for window in windows where window.selectedID == id { window.selectedID = nil }
     }
 
+    /// Sessions ended in this run of the app, for Reopen Closed Session.
+    private(set) var closedSessions = ClosedSessions()
+
     func endSession(_ s: TmuxSession) {
+        if let closed = ClosedSession(s) { closedSessions.push(closed) }
         terminals.close(s.id)
         discardState(for: s.id)
         for window in windows where window.selectedID == s.id { window.selectedID = nil }

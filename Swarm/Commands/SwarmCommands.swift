@@ -19,6 +19,9 @@ struct SwarmCommands: Commands {
             .disabled(model.selectedID.flatMap(model.session(id:))?.hasConversation != true)
             Button("End Session…") { closeCommand() }
                 .keyboardShortcut(severalWindows ? nil : KeyboardShortcut("w", modifiers: .command))
+            Button("Reopen Closed Session") { model.reopenClosedSession() }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(model.closedSessions.items.isEmpty)
             Button("Move to New Window") { if let id = model.selectedID { model.openInNewWindow(id) } }
                 .keyboardShortcut("d", modifiers: .command)
                 .disabled(model.selectedID == nil || model.openWindowAction == nil)

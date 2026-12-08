@@ -47,6 +47,8 @@ protocol AgentPlugin: Sendable {
     /// transcript has running.
     func footer(_ lines: [String], runningAgents: [BackgroundTask], now: Date) -> [String]
 
+    /// The command that starts the agent again on a saved conversation, for Reopen Closed Session.
+    func resumeCommand(conversation: String) -> String?
     /// How to follow the agent's conversation, or nil to show only its terminal.
     var transcripts: (any TranscriptSource)? { get }
 }
@@ -67,6 +69,7 @@ extension AgentPlugin {
     var scanScript: String? { nil }
     var transcripts: (any TranscriptSource)? { nil }
     var boilerplate: [String] { [] }
+    func resumeCommand(conversation: String) -> String? { nil }
 
     func read(screen lines: [String]) -> AgentScreen {
         AgentScreen(headline: ScreenText.lastProse(lines))
