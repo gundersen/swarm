@@ -318,9 +318,10 @@ final class AppModel {
     }
 
     /// Starts or attaches a tmux session, typing `run` into its shell when it's new.
+    /// Without `sanitizing`, the name is used as given: a name tmux already took, such as one with a space.
     func startSession(name: String, directory: String?, run: String?, createFolder: Bool = false,
-                      from origin: String? = nil, host: Host) {
-        let clean = SessionStore.sanitize(name)
+                      from origin: String? = nil, sanitizing: Bool = true, host: Host) {
+        let clean = sanitizing ? SessionStore.sanitize(name) : name
         guard !clean.isEmpty else { return }
         let existing = sessions.sessions.contains { $0.host == host.name && $0.socket == nil && $0.name == clean }
         if !existing { discardState(for: TmuxSession.id(host: host.name, socket: nil, name: clean)) }
@@ -342,7 +343,7 @@ final class AppModel {
     /// Starts the session ended last again, in its folder, with its agent on the same conversation.
     func reopenClosedSession() {
         guard let closed = closedSessions.pop(), let host = hosts.host(named: closed.host) else { return }
-        startSession(name: closed.name, directory: closed.path, run: closed.run, host: host)
+        startSession(name: closed.name, directory: closed.path, run: closed.run, sanitizing: false, host: host)
     }
 
     /// Shells outside tmux, oldest first. Not saved: they end with the app.
@@ -379,11 +380,16 @@ final class AppModel {
     private(set) var closedSessions = ClosedSessions()
 
     func endSession(_ s: TmuxSession) {
-        if let closed = ClosedSession(s) { closedSessions.push(closed) }
+        let closed = ClosedSession(s)
         terminals.close(s.id)
         discardState(for: s.id)
         for window in windows where window.selectedID == s.id { window.selectedID = nil }
-        Task { try? await sessions.kill(s) }
+        Task {
+            try? await sessions.kill(s)
+            // Reopenable only once the kill has run: before it, reopening attached to the old session,
+            // which the kill then ended.
+            if let closed { closedSessions.push(closed) }
+        }
     }
 
     /// Drops everything kept for a session, so a new one by the same name starts clean.

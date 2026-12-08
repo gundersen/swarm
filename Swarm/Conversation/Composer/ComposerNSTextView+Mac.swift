@@ -19,6 +19,8 @@ final class ComposerNSTextView: NSTextView {
     var suggestion: String?
     var completion: String?
     var onListKey: ((ComposerListKey) -> Bool)?
+    /// The expanded editor, written in at length: Return makes a new line there.
+    var returnMakesNewLine = false
 
     override var allowsVibrancy: Bool { false }
 
@@ -27,9 +29,12 @@ final class ComposerNSTextView: NSTextView {
     override func moveDown(_ sender: Any?) { if onListKey?(.down) != true { super.moveDown(sender) } }
     /// Return sends unless the setting keeps sending on Command-Return; Shift-Return always makes a new line.
     override func insertNewline(_ sender: Any?) {
+        // Return while an input method is composing confirms what it composed; Shift-Return makes a
+        // new line. Neither sends or picks a command.
+        if hasMarkedText() { unmarkText(); return }
+        if NSApp.currentEvent?.modifierFlags.contains(.shift) == true { super.insertNewline(sender); return }
         if onListKey?(.pick) == true { return }
-        let shift = NSApp.currentEvent?.modifierFlags.contains(.shift) == true
-        if !shift, !UserDefaults.standard.bool(forKey: DefaultsKey.commandReturnSends) {
+        if !returnMakesNewLine, !UserDefaults.standard.bool(forKey: DefaultsKey.commandReturnSends) {
             onSubmit?()
             return
         }
