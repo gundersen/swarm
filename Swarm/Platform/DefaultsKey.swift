@@ -57,6 +57,8 @@ enum DefaultsKey {
 
     /// Scan drafts for personal data before they go to an agent.
     static let checkPersonalData = "privacy.checkPersonalData"
+    /// Mac: Return makes a new line and only Command-Return sends.
+    static let commandReturnSends = "composer.commandReturnSends"
 
     static let filesShowHidden = "files.showHidden"
     static func fileWrap(ext: String) -> String { "files.wrap." + ext }

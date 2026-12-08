@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 /// The composer's text field on the Mac: an NSTextView with the same interface as the iOS one.
-/// Grows to `maxLines`, then scrolls; Return makes a new line and Command-Return sends.
+/// Grows to `maxLines`, then scrolls; Return sends and Shift-Return makes a new line, or as the setting says.
 struct ComposerTextView: NSViewRepresentable {
     @Environment(\.imageDropHandler) private var imageDropHandler
     @Binding var text: String

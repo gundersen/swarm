@@ -25,7 +25,16 @@ final class ComposerNSTextView: NSTextView {
     /// Up, Down and Return go to a list shown over the field before they move the cursor or break the line.
     override func moveUp(_ sender: Any?) { if onListKey?(.up) != true { super.moveUp(sender) } }
     override func moveDown(_ sender: Any?) { if onListKey?(.down) != true { super.moveDown(sender) } }
-    override func insertNewline(_ sender: Any?) { if onListKey?(.pick) != true { super.insertNewline(sender) } }
+    /// Return sends unless the setting keeps sending on Command-Return; Shift-Return always makes a new line.
+    override func insertNewline(_ sender: Any?) {
+        if onListKey?(.pick) == true { return }
+        let shift = NSApp.currentEvent?.modifierFlags.contains(.shift) == true
+        if !shift, !UserDefaults.standard.bool(forKey: DefaultsKey.commandReturnSends) {
+            onSubmit?()
+            return
+        }
+        super.insertNewline(sender)
+    }
 
     /// Makes the suggestion the text, with the cursor at its end.
     func acceptSuggestion() -> Bool {
@@ -48,7 +57,7 @@ final class ComposerNSTextView: NSTextView {
         super.insertTab(sender)
     }
 
-    /// Command-Return sends; plain Return is a new line.
+    /// Command-Return sends in either setting.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            KeyCode.returnKeys.contains(event.keyCode), window?.firstResponder === self {

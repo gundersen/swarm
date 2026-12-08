@@ -77,6 +77,10 @@ struct Composer: View {
         .onChange(of: conversation.slashCommands) { model.matchCommands() }
         .onAppear {
             model.restoreDraft()
+            #if os(macOS)
+            // Opening a session puts the cursor in the field, so you can type without clicking it.
+            model.focused = true
+            #endif
             #if DEBUG
             debugDraft()
             #endif
