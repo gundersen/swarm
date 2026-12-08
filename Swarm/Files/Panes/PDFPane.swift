@@ -14,7 +14,7 @@ struct PDFPane: View {
             if let pdf {
                 PDFKitView(document: pdf).transition(.opacity)
             } else if let error = doc.error {
-                LoadFailedState(name: doc.name, symbol: "doc.questionmark", error: error) { await load() }
+                LoadFailedState(name: doc.name, host: doc.host, symbol: "doc.questionmark", error: error) { await load() }
             } else {
                 Loading()
             }

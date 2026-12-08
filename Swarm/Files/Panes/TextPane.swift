@@ -220,7 +220,7 @@ struct TextPane: View {
             Loading().frame(maxWidth: .infinity, maxHeight: .infinity)
                 .transition(.opacity)
         } else if let error = doc.error, doc.text.isEmpty {
-            LoadFailedState(name: doc.name, symbol: "doc.questionmark", error: error) { await doc.load() }
+            LoadFailedState(name: doc.name, host: doc.host, symbol: "doc.questionmark", error: error) { await doc.load() }
                 .transition(.opacity)
         } else {
             Group {

@@ -109,28 +109,28 @@ final class SessionMarks {
         sessions[id] = m.isEmpty ? nil : m
     }
 
-    func setHidden(_ isHidden: Bool, for id: String) {
-        let now = Date.now.timeIntervalSince1970
+    func setHidden(_ isHidden: Bool, for id: String, at time: Double? = nil) {
+        let now = time ?? Date.now.timeIntervalSince1970
         edit(id) { $0.hidden = Stamped(isHidden, at: now) }
         share(TmuxSession.host(ofID: id), StateLog.hideLine(id, hidden: isHidden, at: now))
     }
 
-    func setTag(_ tag: SessionTag?, for id: String) {
-        let now = Date.now.timeIntervalSince1970
+    func setTag(_ tag: SessionTag?, for id: String, at time: Double? = nil) {
+        let now = time ?? Date.now.timeIntervalSince1970
         edit(id) { $0.tag = Stamped(tag, at: now) }
         share(TmuxSession.host(ofID: id), StateLog.tagLine(id, tag: tag, at: now))
     }
 
-    func setIcon(_ icon: String?, for id: String) {
-        let now = Date.now.timeIntervalSince1970
+    func setIcon(_ icon: String?, for id: String, at time: Double? = nil) {
+        let now = time ?? Date.now.timeIntervalSince1970
         edit(id) { $0.icon = Stamped(icon, at: now) }
         share(TmuxSession.host(ofID: id), StateLog.iconLine(id, icon: icon, at: now))
     }
 
     /// Marks the session unread from a message on, `readTo` being the time just before it, and shows
     /// the unread line there now; nil once it's opened again.
-    func setUnread(_ readTo: Double?, for id: String) {
-        let now = Date.now.timeIntervalSince1970
+    func setUnread(_ readTo: Double?, for id: String, at time: Double? = nil) {
+        let now = time ?? Date.now.timeIntervalSince1970
         edit(id) { $0.unread = Stamped(readTo, at: now) }
         if let readTo { readUpTo[id] = readTo }
         share(TmuxSession.host(ofID: id), StateLog.unreadLine(id, readTo: readTo, at: now))
@@ -143,10 +143,10 @@ final class SessionMarks {
         share(host, StateLog.fromLine(id, origin: origin, at: t))
     }
 
-    func setGroup(_ group: String?, for id: String) {
+    func setGroup(_ group: String?, for id: String, at time: Double? = nil) {
         let name = group.map(StateLog.clean).flatMap { $0.isEmpty ? nil : $0 }
         guard self[id].group.value != name else { return }
-        let now = Date.now.timeIntervalSince1970
+        let now = time ?? Date.now.timeIntervalSince1970
         edit(id) { $0.group = Stamped(name, at: now) }
         share(TmuxSession.host(ofID: id), StateLog.groupLine(id, group: name, at: now))
     }
@@ -196,8 +196,8 @@ final class SessionMarks {
     /// notes screen changes. One write for all of it. Returns the sessions new under an old
     /// name, for the app to forget what it keeps of them.
     func noteScan(_ found: [TmuxSession], host: String) -> [String] {
-        let reborn = found.filter { s in sessions[s.id]?.born.map { $0 != s.created.timeIntervalSince1970 } ?? false }.map(\.id)
-        for id in reborn { forget(id) }
+        let reborn = found.filter { s in sessions[s.id]?.born.map { $0 != s.created.timeIntervalSince1970 } ?? false }
+        for s in reborn { forget(s) }
         var next = sessions
         let live = Set(found.map(\.id))
         let now = Date.now.timeIntervalSince1970
@@ -222,37 +222,45 @@ final class SessionMarks {
             next[s.id] = m
         }
         if next != sessions { sessions = next }
-        for s in found where !reborn.contains(s.id) { dropEarlier(s) }
-        return reborn
+        let rebornIDs = Set(reborn.map(\.id))
+        for s in found where !rebornIDs.contains(s.id) { dropEarlier(s) }
+        return reborn.map(\.id)
     }
 
     /// Drops the synced marks set before the session was created, which belong to an earlier
     /// session of that name: what a device that never saw the old one end would still have.
-    /// A few seconds' margin covers the device's and the host's clocks differing.
+    /// A time of 1 or less stands for a mark from before marks had times: its age is unknown, so it stays.
     private func dropEarlier(_ s: TmuxSession) {
-        let id = s.id
-        let created = s.created.timeIntervalSince1970 - 5
-        let m = self[id]
-        // A time of 1 or less stands for a mark from before marks had times: its age is unknown.
-        func earlier<V>(_ mark: Stamped<V>) -> Bool { mark.at > 1 && mark.at < created }
-        if m.group.value != nil, earlier(m.group) { setGroup(nil, for: id) }
-        if m.tag.value != nil, earlier(m.tag) { setTag(nil, for: id) }
-        if m.icon.value != nil, earlier(m.icon) { setIcon(nil, for: id) }
-        if m.hidden.value, earlier(m.hidden) { setHidden(false, for: id) }
-        if m.unread.value != nil, earlier(m.unread) { setUnread(nil, for: id) }
+        clearMarks(of: s, keepingUntimed: true)
     }
 
-    /// Drops every mark of a session but its creation time, sharing the change so other devices
-    /// drop theirs too.
-    private func forget(_ id: String) {
-        order.removeAll { $0 == id }
-        placed.remove(id)
+    /// Clears the synced marks set before the session was created. The clears are dated at its
+    /// creation, not now: dated now, they beat a mark another device set on the new session,
+    /// as a Mac waking from sleep once cleared the tag an iPhone had just given it.
+    private func clearMarks(of s: TmuxSession, keepingUntimed: Bool) {
+        let id = s.id
+        // A few seconds' margin covers the device's and the host's clocks differing.
+        let created = s.created.timeIntervalSince1970 - 5
         let m = self[id]
-        if m.group.value != nil { setGroup(nil, for: id) }
-        if m.tag.value != nil { setTag(nil, for: id) }
-        if m.icon.value != nil { setIcon(nil, for: id) }
-        if m.hidden.value { setHidden(false, for: id) }
-        if m.unread.value != nil { setUnread(nil, for: id) }
+        func earlier<V>(_ mark: Stamped<V>) -> Bool { mark.at < created && (!keepingUntimed || mark.at > 1) }
+        if m.group.value != nil, earlier(m.group) { setGroup(nil, for: id, at: created) }
+        if m.tag.value != nil, earlier(m.tag) { setTag(nil, for: id, at: created) }
+        if m.icon.value != nil, earlier(m.icon) { setIcon(nil, for: id, at: created) }
+        if m.hidden.value, earlier(m.hidden) { setHidden(false, for: id, at: created) }
+        if m.unread.value != nil, earlier(m.unread) { setUnread(nil, for: id, at: created) }
+    }
+
+    /// Drops the marks of the session of this name before, sharing the change so other devices
+    /// drop theirs too, and keeps any set on this one since it started.
+    private func forget(_ s: TmuxSession) {
+        let id = s.id
+        // An order set since the session started, here or taken from another device before this
+        // scan, already places it; dropping it from that put it on top here and nowhere else.
+        if orderAt < s.created.timeIntervalSince1970 - 5 {
+            order.removeAll { $0 == id }
+            placed.remove(id)
+        }
+        clearMarks(of: s, keepingUntimed: false)
         edit(id) {
             $0.seen = nil
             $0.seenScreen = nil

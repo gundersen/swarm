@@ -22,6 +22,9 @@ let environment = ProcessInfo.processInfo.environment
 let settle = Double(environment["SWARM_PUSH_SETTLE"] ?? "") ?? 30
 /// One push a minute makes a sound; the rest in that minute arrive silently.
 let soundGap: Double = 60
+/// A phone with a Live Activity showing is woken to update it at most this often, whichever machine
+/// asks: the machine with the key keeps the count. iOS rations background wakes.
+let wakeGap = Double(environment["SWARM_WAKE_GAP"] ?? "") ?? 300
 let config = Pairs.parse(Files.read(paths.apns + "/config") ?? "")
 let keyPath = paths.apns + "/" + (config["KEY"] ?? "AuthKey.p8")
 var hasKey: Bool { FileManager.default.isReadableFile(atPath: keyPath) }
@@ -39,6 +42,8 @@ struct Job: Codable {
     var tokens: [String]
     /// The transcript entry the push is about.
     var message: String?
+    /// Phones that get no push for this but show a Live Activity: a silent push wakes Swarm to update it.
+    var wakes: [String]? = nil
 }
 
 /// A push for the event, sent from a detached copy of this program so Claude Code never waits on it.
@@ -73,13 +78,17 @@ func hook() {
         // UserPromptSubmit and the rest: only the mark.
         return
     }
-    // Each phone's own settings, and its rule for this session, say whether it wants this.
-    all = all.filter { $0.wants(kind, session) && !$0.isLooking(at: session, now: now()) }
-    guard !all.isEmpty else { return }
+    // Each phone's own settings, and its rule for this session, say whether it wants this. A phone
+    // that doesn't, but shows a Live Activity, gets a silent push that wakes Swarm to update it.
+    all = all.filter { !$0.isLooking(at: session, now: now()) }
+    let wakes = all.filter { !$0.wants(kind, session) && $0.isLive }.map(\.token)
+    all = all.filter { $0.wants(kind, session) }
+    guard !all.isEmpty || !wakes.isEmpty else { return }
     // The message it's about: Claude's reply, or for a question its latest step, which asks it.
     let message = (event["transcript_path"] as? String).flatMap { transcriptTail($0) }
         .flatMap { PushText.lastEntry(transcriptTail: $0, withText: kind == .done) }
-    let job = Job(kind: kind, session: session, title: session.name, body: body, mark: mark, tokens: all.map(\.token), message: message)
+    let job = Job(kind: kind, session: session, title: session.name, body: body, mark: mark, tokens: all.map(\.token), message: message,
+                  wakes: wakes)
     let file = paths.pushState + "/job-" + UUID().uuidString
     guard let data = try? JSONEncoder().encode(job), (try? Files.write(data, to: file)) != nil else { return }
     if !spawnDetached(["--queued", file]) { unlink(file) }
@@ -95,11 +104,59 @@ func queued(_ file: String) {
         guard isCurrent(job.session, job.mark) else { return }
     }
     // Read again at send time: the user may have opened the session while it waited.
-    let targets = phones().filter { job.tokens.contains($0.token) && !$0.isLooking(at: job.session, now: now()) }
-    guard !targets.isEmpty else { return }
-    let sound = soundTurn()
-    _ = sendAll(targets.map { OutgoingPush.make(for: $0, session: job.session, kind: job.kind, title: job.title, body: job.body, sound: sound,
-                                                    message: job.message) })
+    let current = phones().filter { !$0.isLooking(at: job.session, now: now()) }
+    let targets = current.filter { job.tokens.contains($0.token) }
+    let wakes = current.filter { (job.wakes ?? []).contains($0.token) && $0.isLive }
+    let sound = targets.isEmpty ? false : soundTurn()
+    _ = sendAll(targets.map { OutgoingPush.make(for: $0, session: job.session, kind: job.kind, title: job.title, body: job.body,
+                                                    sound: sound, message: job.message) }
+                + wakes.map(OutgoingPush.wake))
+}
+
+// MARK: - Waking for the Live Activity
+
+/// Wakes a phone at most once per `wakeGap`, counted on the machine with the key, which sends every
+/// machine's pushes. One asked for sooner goes when the gap is up, from a detached copy of this
+/// program (a relay's ssh would wait for it otherwise); asks while it waits fold into it, since any
+/// wake has Swarm read every session. Answers as `deliver` does.
+func wakeGate(_ push: OutgoingPush) -> String {
+    Files.ensurePrivateDirectory(paths.pushState)
+    let stamp = wakeStamp(push.token)
+    let wait = wakeGap - (now() - modified(stamp))
+    if wait <= 0 {
+        // Only a wake that went counts, so one that failed doesn't hold the next back.
+        let status = sendNow(push)
+        if status == "ok" { try? Files.write(Data(), to: stamp) }
+        return status
+    }
+    // The waiting push is kept in the pending file, not passed on the command line, where ps shows it.
+    let pending = stamp + ".pending"
+    if now() - modified(pending) < wakeGap + 60 { return "ok" }
+    guard (try? Files.write(Data(push.relayLine.utf8), to: pending)) != nil,
+          spawnDetached(["--wake-later", pending, String(Int(wait.rounded(.up)))]) else {
+        unlink(pending)
+        return "fail:spawn"
+    }
+    return "ok"
+}
+
+/// `--wake-later <pending file> <seconds>`: the wake that waited out the gap.
+func wakeLater(_ pending: String, after seconds: Double) {
+    guard pending.hasPrefix(paths.pushState + "/wake-"),
+          let push = Files.read(pending).flatMap({ OutgoingPush.fromRelayLine($0.trimmingCharacters(in: .newlines)) }) else { return }
+    usleep(useconds_t(max(0, min(seconds, wakeGap)) * 1_000_000))
+    unlink(pending)
+    let status = sendNow(push)
+    if status == "ok" { try? Files.write(Data(), to: wakeStamp(push.token)) }
+    if status == "gone" { unlink(paths.push + "/" + push.token) }
+    if status != "ok" { note("\(push.token.prefix(8))… wake \(status)") }
+}
+
+func wakeStamp(_ token: String) -> String { paths.pushState + "/wake-" + token.prefix(16) }
+
+/// A file's modification time, or 0 when it isn't there.
+func modified(_ path: String) -> Double {
+    (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
 }
 
 /// Runs this program again in its own session, with no terminal or pipes of the hook's, and doesn't wait.
@@ -308,8 +365,19 @@ func relayed() {
     }
 }
 
-/// One push to Apple, over HTTP/2: ok, gone (the token is dead), or fail:<reason>.
+/// One push to Apple, over HTTP/2: ok, gone (the token is dead), or fail:<reason>. A wake goes through
+/// the gate; an alert that also wakes the app counts as the phone's wake.
 func deliver(_ push: OutgoingPush) -> String {
+    if push.isBackground { return wakeGate(push) }
+    let status = sendNow(push)
+    if status == "ok", push.wakesApp {
+        Files.ensurePrivateDirectory(paths.pushState)
+        try? Files.write(Data(), to: wakeStamp(push.token))
+    }
+    return status
+}
+
+func sendNow(_ push: OutgoingPush) -> String {
     guard let jwt = providerToken() else { return "fail:cannot-sign" }
     guard !push.topic.isEmpty, push.topic.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else {
         return "fail:bad-topic"
@@ -321,8 +389,9 @@ func deliver(_ push: OutgoingPush) -> String {
     request.httpBody = push.payload
     request.setValue("bearer \(jwt)", forHTTPHeaderField: "authorization")
     request.setValue(push.topic, forHTTPHeaderField: "apns-topic")
-    request.setValue("alert", forHTTPHeaderField: "apns-push-type")
-    request.setValue("10", forHTTPHeaderField: "apns-priority")
+    // A silent push goes at low priority, as Apple requires for one that only wakes the app.
+    request.setValue(push.isBackground ? "background" : "alert", forHTTPHeaderField: "apns-push-type")
+    request.setValue(push.isBackground ? "5" : "10", forHTTPHeaderField: "apns-priority")
     // Checked here too, since a relay takes it from another machine.
     let collapse = OutgoingPush.collapseID(push.collapse)
     if !collapse.isEmpty { request.setValue(collapse, forHTTPHeaderField: "apns-collapse-id") }
@@ -384,6 +453,7 @@ case "--test": exit(test())
 case "--message": exit(message(arguments.dropFirst().joined(separator: " ")))
 case "--queued": if arguments.count > 1 { queued(arguments[1]) }
 case "--usage": usagePushes()
+case "--wake-later": if arguments.count > 2 { wakeLater(arguments[1], after: Double(arguments[2]) ?? wakeGap) }
 case "--version": print("swarm-push \(SwarmTools.version)")
 default: hook()
 }

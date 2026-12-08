@@ -485,6 +485,14 @@ final class ScreenCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var unhandled = Set<UIPress>()
         for press in presses {
+            // ⌘V with a password manager's password on the clipboard types it: the shared
+            // clipboard never carries passwords, so ⌘V sent as keys would paste something else.
+            if let key = press.key, key.keyCode == .keyboardV,
+               key.modifierFlags.intersection([.command, .shift, .alternate, .control]) == .command,
+               let password = ClipboardSync.copiedPassword() {
+                session.typePassword(password)
+                continue
+            }
             guard let key = press.key, let codes = Self.codes(for: key) else { unhandled.insert(press); continue }
             down[key.keyCode] = codes
             for c in codes { session.keyDown(c) }

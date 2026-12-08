@@ -17,6 +17,7 @@ use warnings;
 use JSON::PP;
 use MIME::Base64 qw(encode_base64 decode_base64);
 use File::Temp qw(tempdir);
+use File::Path qw(make_path);
 use IPC::Open2;
 use POSIX qw(setsid strftime);
 use Time::HiRes ();
@@ -31,6 +32,9 @@ my $state = "$home/.cache/swarm/push-state";
 my $settle = $ENV{SWARM_PUSH_SETTLE} // 30;
 # One push a minute makes a sound; the rest in that minute arrive silently.
 my $sound_gap = 60;
+# A phone with a Live Activity showing is woken to update it at most this often, whichever
+# machine asks: the machine with the key keeps the count. iOS rations background wakes.
+my $wake_gap = $ENV{SWARM_WAKE_GAP} // 300;
 my %config = read_pairs("$apns/config");
 my $json = JSON::PP->new->utf8->canonical;
 
@@ -80,8 +84,13 @@ sub hook {
     } else {
         return;
     }
-    # Each phone's own settings, and its rule for this session, say whether it wants this.
-    @phones = grep { wants($_, $kind, $tmux) && !looking($_, $tmux) } @phones or return;
+    # Each phone's own settings, and its rule for this session, say whether it wants this. A phone
+    # that doesn't, but shows a Live Activity, gets a silent push that wakes Swarm to update it.
+    my @all = grep { !looking($_, $tmux) } @phones;
+    @phones = grep { wants($_, $kind, $tmux) } @all;
+    my %alerted = map { $_->{token} => 1 } @phones;
+    my @wake = grep { !$alerted{$_->{token}} && live($_) } @all;
+    return unless @phones || @wake;
     # The message it's about: Claude's reply, or for a question its latest step, which asks it.
     my $message = last_entry($event->{transcript_path}, $kind eq 'done');
 
@@ -97,9 +106,58 @@ sub hook {
     }
     # Read again at send time: the user may have opened the session while it waited.
     my %asked = map { $_->{token} => 1 } @phones;
-    @phones = grep { $asked{$_->{token}} && !looking($_, $tmux) } phones() or exit 0;
-    my $sound = sound_turn();
-    send_all([map { push_for($_, $tmux, $kind, $title, $body, $sound, $message) } @phones]);
+    my %waking = map { $_->{token} => 1 } @wake;
+    my @now = grep { !looking($_, $tmux) } phones();
+    @phones = grep { $asked{$_->{token}} } @now;
+    @wake = grep { $waking{$_->{token}} && live($_) } @now;
+    my $sound = @phones ? sound_turn() : 0;
+    send_all([(map { push_for($_, $tmux, $kind, $title, $body, $sound, $message) } @phones),
+              (map { wake_push($_) } @wake)]);
+    exit 0;
+}
+
+# Whether the phone shows a Live Activity, which a push can wake Swarm to bring up to date.
+sub live { ($_[0]->{LIVE} // '') eq '1' }
+
+# A silent push that wakes Swarm in the background, which reads the sessions itself and updates
+# its Live Activity: nothing about the session goes in it. `deliver` spaces them out.
+sub wake_push {
+    my $phone = shift;
+    return { token => $phone->{token}, env => $phone->{ENV}, topic => $phone->{TOPIC}, collapse => '',
+             type => 'background', payload => $json->encode({ aps => { 'content-available' => 1 } }) };
+}
+
+# Wakes a phone at most once per $wake_gap, counted on the machine with the key, which sends
+# every machine's pushes. One asked for sooner goes when the gap is up, from a copy of this
+# program detached from the caller (a relay's ssh would wait for it otherwise); asks while it
+# waits fold into it, since any wake has Swarm read every session. Answers as `deliver` does.
+sub wake_gate {
+    my $p = shift;
+    make_path($state, { mode => 0700 });
+    my $stamp = "$state/wake-" . substr($p->{token}, 0, 16);
+    my $wait = (stat $stamp)[9] // 0;
+    $wait = $wait + $wake_gap - time;
+    if ($wait <= 0) {
+        # Only a wake that went counts, so one that failed doesn't hold the next back.
+        my $status = send_now($p);
+        write_file($stamp, '') if $status eq 'ok';
+        return $status;
+    }
+    my $pending = "$stamp.pending";
+    return 'ok' if -e $pending && time - (stat $pending)[9] < $wake_gap + 60;
+    write_file($pending, '');
+    defined(my $pid = fork) or do { unlink $pending; return 'fail:fork' };
+    return 'ok' if $pid;
+    setsid();
+    open STDIN, '<', '/dev/null';
+    open STDOUT, '>>', $log;
+    open STDERR, '>&', \*STDOUT;
+    sleep $wait;
+    unlink $pending;
+    my $status = send_now($p);
+    write_file($stamp, '') if $status eq 'ok';
+    unlink "$tokens/$p->{token}" if $status eq 'gone' && $p->{token} =~ /^[0-9a-f]{64,200}$/;
+    note(substr($p->{token}, 0, 8) . "… wake $status") unless $status eq 'ok';
     exit 0;
 }
 
@@ -398,6 +456,8 @@ sub push_for {
                             'interruption-level' => $quiet ? 'passive' : 'active',
                             'relevance-score' => $kind eq 'needs' ? 1 : 0.4 });
     $payload{aps}{sound} = 'default' if $sound && !$quiet && ($phone->{SOUND} // '1') ne '0';
+    # Wakes Swarm too, to bring its Live Activity up to date.
+    $payload{aps}{'content-available'} = 1 if live($phone);
     if (length $session) {
         $payload{aps}{'thread-id'} = $session;
         $payload{session} = $session;
@@ -435,7 +495,7 @@ sub via_relay {
     my @ssh = ('ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', $relay, '~/.cache/swarm/bin/swarm-push --deliver');
     my $pid = open2(my $out, my $in, @ssh) or return map { $_->{token} => 'relay unreachable' } @$pushes;
     for my $p (@$pushes) {
-        print $in join("\t", @$p{qw(token env topic)}, $p->{collapse} || '-', encode_base64($p->{payload}, '')), "\n";
+        print $in join("\t", @$p{qw(token env topic)}, $p->{collapse} || '-', encode_base64($p->{payload}, ''), $p->{type} // 'alert'), "\n";
     }
     close $in;
     my %result;
@@ -451,18 +511,30 @@ sub via_relay {
 sub relayed {
     while (my $line = <STDIN>) {
         chomp $line;
-        my ($token, $env, $topic, $collapse, $payload) = split /\t/, $line;
+        my ($token, $env, $topic, $collapse, $payload, $type) = split /\t/, $line;
         next unless defined $payload && $token =~ /^[0-9a-f]{64,200}$/ && $env =~ /^(sandbox|production)$/;
         my $status = -r key_path()
             ? deliver({ token => $token, env => $env, topic => $topic, collapse => $collapse eq '-' ? '' : $collapse,
-                        payload => decode_base64($payload) })
+                        payload => decode_base64($payload), type => $type // 'alert' })
             : 'fail:no-key-on-relay';
         print "$token $status\n";
     }
 }
 
-# One push to Apple, over HTTP/2: ok, gone (the token is dead), or fail:<reason>.
+# One push to Apple, over HTTP/2: ok, gone (the token is dead), or fail:<reason>. A wake goes
+# through the gate; an alert that also wakes the app counts as the phone's wake.
 sub deliver {
+    my $p = shift;
+    return wake_gate($p) if ($p->{type} // '') eq 'background';
+    my $status = send_now($p);
+    if ($status eq 'ok' && $p->{payload} =~ /"content-available"/) {
+        make_path($state, { mode => 0700 });
+        write_file("$state/wake-" . substr($p->{token}, 0, 16), '');
+    }
+    return $status;
+}
+
+sub send_now {
     my $p = shift;
     my $jwt = provider_token() or return 'fail:cannot-sign';
     my $host = $p->{env} eq 'production' ? 'api.push.apple.com' : 'api.sandbox.push.apple.com';
@@ -470,7 +542,10 @@ sub deliver {
     my $dir = tempdir(CLEANUP => 1);
     write_file("$dir/payload", $p->{payload});
     # The token and headers go in a config file, not on the command line, where ps shows them.
-    my @headers = ("authorization: bearer $jwt", "apns-topic: $p->{topic}", 'apns-push-type: alert', 'apns-priority: 10');
+    # A silent push goes at low priority, as Apple requires for one that only wakes the app.
+    my $background = ($p->{type} // '') eq 'background';
+    my @headers = ("authorization: bearer $jwt", "apns-topic: $p->{topic}",
+                   'apns-push-type: ' . ($background ? 'background' : 'alert'), 'apns-priority: ' . ($background ? 5 : 10));
     # Checked here too, since a relay takes it from another machine.
     my $collapse = collapse_id($p->{collapse});
     push @headers, "apns-collapse-id: $collapse" if $collapse;

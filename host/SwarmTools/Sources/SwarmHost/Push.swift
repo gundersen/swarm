@@ -101,6 +101,9 @@ public struct Phone: Codable, Equatable, Sendable {
         return finishedStyle != "off"
     }
 
+    /// The phone shows a Live Activity, which a push can wake Swarm to bring up to date.
+    public var isLive: Bool { settings["LIVE"] == "1" }
+
     /// The session open on the phone's screen and when the app last said so, in this host's clock.
     public var focus: (key: String, at: Double)? {
         guard let value = settings["FOCUS"], let space = value.firstIndex(of: " "),
@@ -128,13 +131,31 @@ public struct OutgoingPush: Codable, Equatable, Sendable {
     /// Lets the push replace the app's own notification for the session; empty when the id isn't plain enough.
     public var collapse: String
     public var payload: Data
+    /// "alert", or "background" for a silent push that only wakes the app.
+    public var type: String
 
-    public init(token: String, env: String, topic: String, collapse: String, payload: Data) {
+    public init(token: String, env: String, topic: String, collapse: String, payload: Data, type: String = "alert") {
         self.token = token
         self.env = env
         self.topic = topic
         self.collapse = collapse
         self.payload = payload
+        self.type = type
+    }
+
+    public var isBackground: Bool { type == "background" }
+
+    /// An alert that also wakes Swarm, which counts as the phone's wake.
+    public var wakesApp: Bool {
+        guard let aps = (try? JSONSerialization.jsonObject(with: payload) as? [String: Any])?["aps"] as? [String: Any] else { return false }
+        return aps["content-available"] as? Int == 1
+    }
+
+    /// A silent push that wakes Swarm in the background to read the sessions and update its Live
+    /// Activity: nothing about the session goes in it.
+    public static func wake(for phone: Phone) -> OutgoingPush {
+        let data = (try? JSONSerialization.data(withJSONObject: ["aps": ["content-available": 1]], options: [.sortedKeys])) ?? Data()
+        return OutgoingPush(token: phone.token, env: phone.env, topic: phone.topic, collapse: "", payload: data, type: "background")
     }
 
     /// A session needing you comes as a banner, with sound unless another push just made one. A finished
@@ -150,6 +171,8 @@ public struct OutgoingPush: Codable, Equatable, Sendable {
             "relevance-score": kind == .needs ? 1 : 0.4,
         ]
         if sound && !quiet && (phone.settings["SOUND"] ?? "1") != "0" { aps["sound"] = "default" }
+        // Wakes Swarm too, to bring its Live Activity up to date.
+        if phone.isLive { aps["content-available"] = 1 }
         var payload: [String: Any] = ["aps": aps]
         if !id.isEmpty {
             aps["thread-id"] = id
@@ -180,16 +203,18 @@ public struct OutgoingPush: Codable, Equatable, Sendable {
         return ok ? id : ""
     }
 
-    /// One line for a relay's `swarm-push --deliver`: token, env, topic, collapse id or -, base64 payload.
+    /// One line for a relay's `swarm-push --deliver`: token, env, topic, collapse id or -, base64 payload,
+    /// and the push type. A relay from before the type reads the first five.
     public var relayLine: String {
-        [token, env, topic, collapse.isEmpty ? "-" : collapse, payload.base64EncodedString()].joined(separator: "\t")
+        [token, env, topic, collapse.isEmpty ? "-" : collapse, payload.base64EncodedString(), type].joined(separator: "\t")
     }
 
     public static func fromRelayLine(_ line: String) -> OutgoingPush? {
         let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
         guard f.count >= 5, Phone.isValidToken(f[0]), f[1] == "sandbox" || f[1] == "production",
               let payload = Data(base64Encoded: f[4]) else { return nil }
-        return OutgoingPush(token: f[0], env: f[1], topic: f[2], collapse: f[3] == "-" ? "" : f[3], payload: payload)
+        let type = f.count > 5 && f[5] == "background" ? "background" : "alert"
+        return OutgoingPush(token: f[0], env: f[1], topic: f[2], collapse: f[3] == "-" ? "" : f[3], payload: payload, type: type)
     }
 
     /// A relay's answers, picked out of whatever a login shell printed around them.

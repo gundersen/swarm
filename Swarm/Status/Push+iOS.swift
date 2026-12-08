@@ -76,6 +76,8 @@ final class Push {
             "SOUND=\(bit(settings.sound))",
             "QUIET=\(bit(settings.quietWhileTyping))",
             "USAGE=\(settings.planUsage)",
+            // A Live Activity showing: the host wakes the app to update it, at most every few minutes.
+            "LIVE=\(bit(LiveStatus.shared.isShowing))",
         ] + settings.rules(onHost: host).map { "S\t\($0.rule.rawValue)\t\($0.key)" }
         lines.append("printf '%s\\n' \(fields.map(shellQuoted).joined(separator: " ")) > \(dir)/\(token).new")
         // The session on screen (`PushFocus`) stays when the settings change.
@@ -115,8 +117,26 @@ final class Push {
     }()
 }
 
-/// Hands Apple's answer to registering for push to `Push`.
+/// Hands Apple's answer to registering for push to `Push`, and a push that wakes the app to the model.
 final class PushDelegate: NSObject, UIApplicationDelegate {
+    /// Reads the sessions again, which updates the Live Activity. Set at launch.
+    @MainActor static var onWake: (@MainActor @Sendable () async -> Void)?
+
+    /// A push with content-available, from a host's hook: in the background, the sessions are read
+    /// again so the Live Activity shows the newest message. iOS allows about 30 seconds.
+    @MainActor
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        guard application.applicationState != .active, let wake = Self.onWake else { return .noData }
+        Logger.push.info("woken by a push")
+        do {
+            try await Deadline.run(within: .seconds(25)) { await wake() }
+            return .newData
+        } catch {
+            return .failed
+        }
+    }
+
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         MainActor.assumeIsolated { Push.shared.registered(deviceToken) }
     }

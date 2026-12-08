@@ -11,7 +11,8 @@ import AppKit
 /// pass the clipboard to other VNC clients, so it goes over SSH with `swarm clipboard`.
 ///
 /// Only text copied while the screen is shared crosses: connecting doesn't replace either side's
-/// clipboard. Text a password manager marks private never crosses. Each side marks what it
+/// clipboard. Text a password manager marks private never crosses, so it stays out of the host's
+/// clipboard and its history: ⌘V on the remote screen types it there instead (`copiedPassword`). Each side marks what it
 /// received, and text equal to the last that crossed isn't sent back, so nothing echoes.
 ///
 /// On iPhone and iPad, iOS asks before Swarm reads what another app copied, unless Settings ›
@@ -119,6 +120,10 @@ final class ClipboardSync {
 
     /// Text past this isn't shared: it travels in one command line. Matches `ClipboardFrame.maxBytes`.
     nonisolated static let maxBytes = 200_000
+
+    /// A password a password manager put on this device's clipboard. The shared clipboard never
+    /// carries one, so ⌘V on the remote screen types it there instead. Nil for anything else.
+    static func copiedPassword() -> String? { LocalClipboard.password() }
 }
 
 /// This device's clipboard, as the sync sees it.
@@ -155,6 +160,22 @@ private enum LocalClipboard {
         let text = pasteboard.string(forType: .string)
         #endif
         guard let text, !text.isEmpty, text.utf8.count <= ClipboardSync.maxBytes else { return nil }
+        return text
+    }
+
+    /// Text marked private by a password manager, short enough to type. The types are checked
+    /// first: on iOS they ask nothing, while reading the text may.
+    static func password() -> String? {
+        #if os(iOS)
+        let pasteboard = UIPasteboard.general
+        guard pasteboard.hasStrings, !Set(pasteboard.types).isDisjoint(with: privateTypes) else { return nil }
+        let text = pasteboard.string
+        #else
+        let pasteboard = NSPasteboard.general
+        guard !Set((pasteboard.types ?? []).map(\.rawValue)).isDisjoint(with: privateTypes) else { return nil }
+        let text = pasteboard.string(forType: .string)
+        #endif
+        guard let text, !text.isEmpty, text.count <= 1024 else { return nil }
         return text
     }
 

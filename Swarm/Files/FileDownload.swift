@@ -44,7 +44,43 @@ enum FileDownload {
         #endif
     }
 
-    #if os(macOS)
+    /// Several files: on the Mac into Downloads, shown together in Finder once they're all in;
+    /// on iPhone and iPad into one share sheet, to save to Files or send on together.
+    static func start(_ paths: [String], on host: Host) async {
+        guard paths.count > 1 else {
+            if let path = paths.first { await start(path, on: host) }
+            return
+        }
+        #if os(macOS)
+        guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { return NSSound.beep() }
+        let folder = downloads.resolvingSymlinksInPath()
+        #else
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+            return UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+        #endif
+        var saved: [URL] = []
+        var failed = false
+        for path in paths {
+            // Named against the files saved so far, so two of the same name don't overwrite each other.
+            let url = free((path as NSString).lastPathComponent, in: folder)
+            do {
+                try await RemoteFiles.download(path, on: host, to: url)
+                saved.append(url)
+            } catch {
+                failed = true
+            }
+        }
+        #if os(macOS)
+        if failed { NSSound.beep() }
+        if !saved.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(saved) }
+        #else
+        if failed { UINotificationFeedbackGenerator().notificationOccurred(.error) }
+        if !saved.isEmpty { share(saved) }
+        #endif
+    }
+
     /// `name` in `folder`, or "name 2.ext", "name 3.ext" and so on when it's taken, as Safari names downloads.
     private static func free(_ name: String, in folder: URL) -> URL {
         let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
@@ -56,13 +92,16 @@ enum FileDownload {
         }
         return url
     }
-    #else
-    private static func share(_ url: URL) {
+
+    #if os(iOS)
+    private static func share(_ url: URL) { share([url]) }
+
+    private static func share(_ urls: [URL]) {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive }
         guard let window = scene?.keyWindow, var top = window.rootViewController else { return }
         while let next = top.presentedViewController { top = next }
-        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let sheet = UIActivityViewController(activityItems: urls, applicationActivities: nil)
         if let popover = sheet.popoverPresentationController {
             popover.sourceView = window
             popover.sourceRect = CGRect(x: window.bounds.midX, y: window.bounds.midY, width: 0, height: 0)

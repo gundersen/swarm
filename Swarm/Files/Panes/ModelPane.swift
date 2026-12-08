@@ -28,9 +28,9 @@ struct ModelPane: View {
                     }
                     .transition(.opacity)
             } else if let error = doc.error {
-                LoadFailedState(name: doc.name, symbol: "cube.transparent", error: error) { await load() }
+                LoadFailedState(name: doc.name, host: doc.host, symbol: "cube.transparent", error: error) { await load() }
             } else if let renderError {
-                LoadFailedState(name: doc.name, symbol: "cube.transparent", error: renderError, verb: "render") { await load() }
+                LoadFailedState(name: doc.name, host: doc.host, symbol: "cube.transparent", error: renderError, verb: "render") { await load() }
             } else if failed {
                 EmptyState("Can't show \(doc.name)", symbol: "cube.transparent", message: "The file isn't a model this can read.")
             } else {
@@ -45,7 +45,8 @@ struct ModelPane: View {
         .paneBar(title: doc.name, subtitle: [doc.host.name, loadedModel?.size].compactMap { $0 }.joined(separator: " · "),
                  isRoot: isRoot, onClose: onClose) { actions }
         .animation(Motion.gentle, value: loadedModel != nil)
-        .task(id: doc.id) { await load() }
+        .task(id: "\(doc.id) \(doc.version)") { await load() }
+        .reloadsFromHost(doc)
     }
 
     /// OpenSCAD designs render to STL on the host; a 3MF's meshes come unzipped from
@@ -57,6 +58,7 @@ struct ModelPane: View {
         let ext: String
         let name: String
         if isOpenSCAD {
+            if doc.version == 0 { await doc.load() }
             rendering = true
             defer { rendering = false }
             do {
@@ -68,6 +70,7 @@ struct ModelPane: View {
             ext = "stl"
             name = ((doc.name as NSString).deletingPathExtension) + ".stl"
         } else if (doc.name as NSString).pathExtension.lowercased() == "3mf" {
+            if doc.version == 0 { await doc.watch() }
             do {
                 let parts = try await RemoteFiles.threeMFParts(doc.path, on: doc.host)
                 let loaded = await Task.detached(priority: .userInitiated) { LoadedModel(threeMF: parts) }.value
