@@ -23,6 +23,8 @@ struct ComposerTextView: NSViewRepresentable {
     var onListKey: ((ComposerListKey) -> Bool)? = nil
     /// Read by the iOS field; the Mac's asks `onListKey` on every Return.
     var returnSends = false
+    /// Gives the keyboard up to another editable field that has it, rather than taking it.
+    var focusYields = false
     /// Ranges to mark, such as personal data, and their color.
     var marks: [NSRange] = []
     var markColor: NSColor = .systemYellow
@@ -117,11 +119,13 @@ struct ComposerTextView: NSViewRepresentable {
         }
         let isFirst = view.window?.firstResponder === view
         if focused, !isFirst, view.window != nil {
+            let yields = focusYields
             DispatchQueue.main.async {
                 guard let window = view.window, window.firstResponder !== view else { return }
-                // Another field took the keyboard first, such as Find or a file's editor, or another
-                // pane's composer: leave it there, and drop the request so a later update doesn't retry it.
-                if let other = window.firstResponder as? NSTextView, other.isEditable {
+                // When the session opened, another field may have had the keyboard, such as Find, a
+                // file's editor or another pane's composer: leave it there, and drop the request so a
+                // later update doesn't retry it.
+                if yields, let other = window.firstResponder as? NSTextView, other.isEditable {
                     focused = false
                     return
                 }

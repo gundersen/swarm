@@ -22,6 +22,8 @@ struct ComposerTextView: UIViewRepresentable {
     var onListKey: ((ComposerListKey) -> Bool)? = nil
     /// The draft is one of the agent's commands, so Return sends it.
     var returnSends = false
+    /// Used on the Mac only, where a session opening asks for the keyboard.
+    var focusYields = false
     /// Ranges to mark, such as personal data, and their color.
     var marks: [NSRange] = []
     var markColor: UIColor = .systemYellow

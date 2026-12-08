@@ -293,8 +293,9 @@ struct TextPane: View {
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == nil || url.isFileURL {
                 // The native view hands over links unresolved, so a relative one still has its escapes
-                // (My%20Note.md); its path is decoded. A bare #anchor has no path.
-                onOpenLink(url.isFileURL || !url.path.isEmpty ? url.path : url.relativeString)
+                // (My%20Note.md, Notes%23Draft.md). Its path is decoded and leaves out any #fragment;
+                // a bare #anchor has no path and goes nowhere.
+                if !url.path.isEmpty { onOpenLink(url.path) }
                 return .handled
             }
             return url.isSafeToOpenExternally ? .systemAction : .discarded

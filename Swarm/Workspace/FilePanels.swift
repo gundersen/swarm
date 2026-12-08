@@ -52,9 +52,9 @@ final class FilePanels {
         }
     }
 
-    /// Follows a relative link in a markdown file to another file on the same host.
-    func follow(link: String, from doc: RemoteDocument, for terminalID: String) {
-        let clean = link.components(separatedBy: "#").first ?? link
+    /// Follows a relative link in a markdown file to another file on the same host. `link` is a
+    /// decoded path with no fragment, so a `#` in it is part of a file name.
+    func follow(link clean: String, from doc: RemoteDocument, for terminalID: String) {
         guard !clean.isEmpty else { return }
         let dir = (doc.path as NSString).deletingLastPathComponent
         let target = clean.hasPrefix("/") ? clean : (dir as NSString).appendingPathComponent(clean)

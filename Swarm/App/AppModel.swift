@@ -385,10 +385,13 @@ final class AppModel {
         discardState(for: s.id)
         for window in windows where window.selectedID == s.id { window.selectedID = nil }
         Task {
-            try? await sessions.kill(s)
-            // Reopenable only once the kill has run: before it, reopening attached to the old session,
-            // which the kill then ended.
-            if let closed { closedSessions.push(closed) }
+            // Reopenable only once the session is gone: before that, reopening attached to the old
+            // session, which the kill then ended. After a kill that failed or timed out, only if the
+            // refreshed list no longer shows it.
+            do { try await sessions.kill(s) } catch { await sessions.refresh() }
+            guard let closed, !sessions.sessions.contains(where: { $0.host == s.host && $0.name == s.name })
+            else { return }
+            closedSessions.push(closed)
         }
     }
 
