@@ -27,6 +27,7 @@ struct GeneralRows: View {
         }
         #if os(macOS)
         EditorPicker()
+        CommandReturnToggle()
         #endif
         PersonalDataToggle()
         FollowOpenSessionToggle()
@@ -42,6 +43,18 @@ private struct FollowOpenSessionToggle: View {
             .help("Open the session you opened last on another device when you come back to this one.")
     }
 }
+
+#if os(macOS)
+/// Off: Return sends and Shift-Return makes a new line. On: Return makes a new line.
+private struct CommandReturnToggle: View {
+    @AppStorage(DefaultsKey.commandReturnSends) private var on = false
+
+    var body: some View {
+        Toggle("Send with Command-Return", isOn: $on)
+            .help("Return makes a new line, and Command-Return sends.")
+    }
+}
+#endif
 
 /// Scans drafts for personal data on the device, with a shield beside the mic when it finds any.
 private struct PersonalDataToggle: View {
