@@ -266,29 +266,15 @@ struct TextPane: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
                 if !properties.isEmpty { FrontMatterView(properties: properties) }
-                // A view per block, so each can open the editor at its line.
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                        Markdown(Self.stripHTML(block.text), baseURL: base)
-                            // Margins collapse as in one view: the larger of the two, not both.
-                            .padding(.top, index == 0 ? 0 : max(Self.topMargin(block, size: bodySize) - Self.bottomMargin(blocks[index - 1], size: bodySize), 0))
-                            .padding(.bottom, index == blocks.count - 1 ? 0 : Self.bottomMargin(block, size: bodySize))
-                            .textMenu(presenting ? [] : [
-                                TextMenuItem(title: "Edit", symbol: "pencil") { edit(at: block.line) },
-                                TextMenuItem(title: "Copy Section", symbol: "text.page") {
-                                    Pasteboard.string = Self.section(around: index, in: blocks, source: preview)
-                                },
-                                TextMenuItem(title: "Copy Document", symbol: "doc.on.clipboard") { Pasteboard.string = preview },
-                            ])
-                            .onGeometryChange(for: CGFloat?.self) { proxy in
-                                block.heading == nil ? nil : proxy.frame(in: .named(KeyScrolling.space)).minY
-                            } action: { headingTops[block.line] = $0 }
-                    }
+                #if os(macOS)
+                if !presenting {
+                    selectableBlocks(blocks)
+                } else {
+                    blockViews(blocks, base: base)
                 }
-                .markdownImageProvider(RemoteImageProvider(host: doc.host))
-                .markdownTheme(presenting ? .presenter : .swarm)
-                .markdownCodeSyntaxHighlighter(.swarm)
-                .textSelection(.enabled).selectableTextTint()
+                #else
+                blockViews(blocks, base: base)
+                #endif
             }
                 .frame(maxWidth: Space.readable * bodySize / Self.baseSize, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnWidth = $0 }
@@ -311,6 +297,50 @@ struct TextPane: View {
             }
             return url.isSafeToOpenExternally ? .systemAction : .discarded
         })
+    }
+
+    #if os(macOS)
+    /// Runs of text blocks as one native text view each, so a drag selects across paragraphs and
+    /// DysLex can read a whole document; blocks with images keep MarkdownUI, which draws them.
+    private func selectableBlocks(_ blocks: [MarkdownBlock]) -> some View {
+        let base = URL(fileURLWithPath: (doc.path as NSString).deletingLastPathComponent, isDirectory: true)
+        let runs = MarkdownBlocks.textRuns(blocks.map { MarkdownBlock(line: $0.line, text: Self.stripHTML($0.text), heading: $0.heading) })
+        return VStack(alignment: .leading, spacing: Space.m) {
+            ForEach(runs) { run in
+                if run.isImage {
+                    blockViews(run.blocks, base: base)
+                } else {
+                    SelectableReply(source: run.text, size: bodySize, finding: nil)
+                }
+            }
+        }
+    }
+    #endif
+
+    /// A view per block, so each can open the editor at its line.
+    private func blockViews(_ blocks: [MarkdownBlock], base: URL) -> some View {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                        Markdown(Self.stripHTML(block.text), baseURL: base)
+                            // Margins collapse as in one view: the larger of the two, not both.
+                            .padding(.top, index == 0 ? 0 : max(Self.topMargin(block, size: bodySize) - Self.bottomMargin(blocks[index - 1], size: bodySize), 0))
+                            .padding(.bottom, index == blocks.count - 1 ? 0 : Self.bottomMargin(block, size: bodySize))
+                            .textMenu(presenting ? [] : [
+                                TextMenuItem(title: "Edit", symbol: "pencil") { edit(at: block.line) },
+                                TextMenuItem(title: "Copy Section", symbol: "text.page") {
+                                    Pasteboard.string = Self.section(around: index, in: blocks, source: preview)
+                                },
+                                TextMenuItem(title: "Copy Document", symbol: "doc.on.clipboard") { Pasteboard.string = preview },
+                            ])
+                            .onGeometryChange(for: CGFloat?.self) { proxy in
+                                block.heading == nil ? nil : proxy.frame(in: .named(KeyScrolling.space)).minY
+                            } action: { headingTops[block.line] = $0 }
+                    }
+                }
+                .markdownImageProvider(RemoteImageProvider(host: doc.host))
+                .markdownTheme(presenting ? .presenter : .swarm)
+                .markdownCodeSyntaxHighlighter(.swarm)
+                .textSelection(.enabled).selectableTextTint()
     }
 
     /// The source from the heading over a block to the next heading at its level or above;

@@ -62,6 +62,30 @@ enum MarkdownBlocks {
         return blocks
     }
 
+    /// Consecutive blocks grouped into runs: text blocks join into one run, and a block with an
+    /// image stands alone. Blocks must already have their HTML images turned into Markdown.
+    struct Run: Identifiable {
+        let blocks: [MarkdownBlock]
+        let isImage: Bool
+        var id: Int { blocks.first?.line ?? 0 }
+        var text: String { blocks.map(\.text).joined(separator: "\n\n") }
+    }
+
+    static func textRuns(_ blocks: [MarkdownBlock]) -> [Run] {
+        var runs: [Run] = []
+        var text: [MarkdownBlock] = []
+        for block in blocks {
+            if block.text.contains("![") {
+                if !text.isEmpty { runs.append(Run(blocks: text, isImage: false)); text = [] }
+                runs.append(Run(blocks: [block], isImage: true))
+            } else {
+                text.append(block)
+            }
+        }
+        if !text.isEmpty { runs.append(Run(blocks: text, isImage: false)) }
+        return runs
+    }
+
     /// The UTF-16 range of a line (from 1), for placing the cursor; the end when past it.
     static func range(ofLine line: Int, in text: NSString) -> NSRange {
         var current = 1
