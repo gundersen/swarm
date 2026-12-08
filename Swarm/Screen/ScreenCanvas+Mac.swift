@@ -99,7 +99,39 @@ struct ScreenCanvas: NSViewRepresentable {
             window.setFrame(frame, display: true, animate: false)
         }
 
+        // MARK: - ⌘V with a password
+
+        private var pasteMonitor: Any?
+
+        /// ⌘V while a password manager's password is on the clipboard types it on the remote screen:
+        /// the shared clipboard never carries passwords, so ⌘V sent as keys would paste something
+        /// else. Caught before RoyalVNCKit sends the keys.
+        private func watchPaste() {
+            guard pasteMonitor == nil else { return }
+            pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                nonisolated(unsafe) let event = event
+                // Local monitors run on the main thread.
+                let handled = MainActor.assumeIsolated { self?.pastesPassword(event) ?? false }
+                return handled ? nil : event
+            }
+        }
+
+        private func stopWatchingPaste() {
+            if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
+            pasteMonitor = nil
+        }
+
+        private func pastesPassword(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window, let screen, window.firstResponder === screen,
+                  event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+                  event.charactersIgnoringModifiers?.lowercased() == "v",
+                  let session, let password = ClipboardSync.copiedPassword() else { return false }
+            session.typePassword(password)
+            return true
+        }
+
         func clear() {
+            stopWatchingPaste()
             screen?.removeFromSuperview()
             screen = nil
             session?.reclaimDelegate()
@@ -112,7 +144,8 @@ struct ScreenCanvas: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self)
-            guard let window else { return }
+            guard let window else { stopWatchingPaste(); return }
+            watchPaste()
             if let screen, window.isKeyWindow { window.makeFirstResponder(screen) }
             NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey),
                                                    name: NSWindow.didBecomeKeyNotification, object: window)

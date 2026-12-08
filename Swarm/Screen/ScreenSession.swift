@@ -323,6 +323,13 @@ final class ScreenSession {
         }
     }
 
+    /// Types a password from a password manager, for ⌘V on the remote screen. The ⌘ of that ⌘V is
+    /// down on the host, which would turn the letters into shortcuts, so it's let go there first.
+    func typePassword(_ text: String) {
+        for key in [VNCKeyCode.command, .rightCommand, .commandForARD, .rightCommandForARD] { keyUp(key) }
+        type(text)
+    }
+
     private func clamp(_ p: CGPoint) -> CGPoint {
         CGPoint(x: min(max(p.x, 0), max(size.width - 1, 0)),
                 y: min(max(p.y, 0), max(size.height - 1, 0)))

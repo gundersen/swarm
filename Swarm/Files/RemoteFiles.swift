@@ -62,7 +62,7 @@ enum RemoteFiles {
     /// Copies a file from the host to `url` a piece at a time, so a large file, such as a video,
     /// never sits in memory whole.
     static func download(_ path: String, on host: Host, to url: URL) async throws {
-        try await withSFTP(host) { sftp in
+        try await withSFTP(host, timeout: nil) { sftp in
             let path = try await expand(path, sftp)
             let file = try await sftp.openFile(filePath: path, flags: .read)
             do {
@@ -107,6 +107,18 @@ enum RemoteFiles {
             try await file.write(ByteBuffer(bytes: data), at: 0)
             try await file.close()
             return path
+        }
+    }
+
+    /// The file's modification time and size, to tell a change apart even within the second
+    /// the modification time counts in.
+    static func stamp(_ path: String, on host: Host) async throws -> FileStamp {
+        #if DEBUG
+        if DemoMode.isOn { return FileStamp(modified: Date.now.addingTimeInterval(-3600), size: nil) }
+        #endif
+        return try await withSFTP(host) { sftp in
+            let attrs = try await sftp.getAttributes(at: try await expand(path, sftp))
+            return FileStamp(modified: attrs.accessModificationTime?.modificationTime, size: attrs.size)
         }
     }
 
@@ -292,7 +304,18 @@ enum RemoteFiles {
         }
     }
 
-    private static func withSFTP<T>(_ host: Host, _ body: (SFTPClient) async throws -> T) async throws -> T {
+    /// Opens a new channel to the host's files on the next request, for a reload after an
+    /// error: the old one may have stopped answering.
+    static func reconnect(_ host: Host) async {
+        await ConnectionPool.shared.resetSFTP(host)
+    }
+
+    /// Runs `body` on the host's SFTP channel. Gives up after `timeout`, resetting the channel:
+    /// a request that never came back kept its place at the gate, and once four had, nothing
+    /// else reached the host, an image to send included. Downloads, which take as long as the
+    /// file does, pass nil.
+    private static func withSFTP<T: Sendable>(_ host: Host, timeout: Duration? = .seconds(60),
+                                              _ body: @escaping @Sendable (SFTPClient) async throws -> T) async throws -> T {
         await SFTPGate.shared.enter(host.name)
         defer { Task { await SFTPGate.shared.leave(host.name) } }
         let sftp: SFTPClient
@@ -303,7 +326,12 @@ enum RemoteFiles {
             throw error
         }
         do {
-            return try await body(sftp)
+            guard let timeout else { return try await body(sftp) }
+            return try await Deadline.run(within: timeout) { try await body(sftp) }
+        } catch let error as Deadline.Missed {
+            Logger.ssh.error("sftp on \(host.name, privacy: .public) timed out")
+            await ConnectionPool.shared.resetSFTP(host)
+            throw error
         } catch {
             Logger.ssh.error("sftp on \(host.name, privacy: .public): \(String(describing: error), privacy: .public)")
             // A request the server refused, such as a missing file, leaves the channel fine.
@@ -341,4 +369,30 @@ private actor SFTPGate {
 
 private extension String {
     var nilIfInvalid: String? { contains("\u{0}") ? nil : self }
+}
+
+/// Runs work with a time limit, returning when the limit passes even if the work never ends:
+/// a task group would wait for a request that ignores cancellation.
+enum Deadline {
+    struct Missed: Error, LocalizedError {
+        var errorDescription: String? { "The host took too long to answer." }
+    }
+
+    static func run<T: Sendable>(within limit: Duration, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        let done = OSAllocatedUnfairLock(initialState: false)
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+            @Sendable func finish(_ result: Result<T, Error>) {
+                guard done.withLock({ was in defer { was = true }; return !was }) else { return }
+                continuation.resume(with: result)
+            }
+            let job = Task {
+                do { finish(.success(try await work())) } catch { finish(.failure(error)) }
+            }
+            Task {
+                try? await Task.sleep(for: limit)
+                job.cancel()
+                finish(.failure(Missed()))
+            }
+        }
+    }
 }

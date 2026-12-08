@@ -39,6 +39,8 @@ enum DebugFlag: String, CaseIterable {
     case draft = "SWARM_DRAFT"
     /// "text": opens the files panel's search with it.
     case fileSearch = "SWARM_FILE_SEARCH"
+    /// "a.md,b.png": on iOS, picks those files in the files panel, as Select in a row's menu does.
+    case fileSelect = "SWARM_FILE_SELECT"
     /// Opens text files in the editor.
     case fileEdit = "SWARM_FILE_EDIT"
     /// Made-up sessions and a conversation for screenshots, with no SSH (see DemoMode).

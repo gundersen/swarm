@@ -26,6 +26,11 @@ final class RemoteDocument: Identifiable {
     /// The file changed on the host since it was opened.
     var conflict = false
     private var diskModified: Date?
+    /// The file's size on the host as last read or written: a write within the same second as
+    /// the last keeps its modification time, but rarely its size.
+    private var diskSize: UInt64?
+    /// Counts the times the host's version came in, for views that build from it, such as a model.
+    private(set) var version = 0
     /// A host version that clashed with unsaved edits, so it isn't merged again on every check.
     private var clashed: Date?
 
@@ -64,23 +69,37 @@ final class RemoteDocument: Identifiable {
         kind = FileKind(name: (path as NSString).lastPathComponent)
     }
 
+    /// Notes the file's state on the host without reading it, for a file a view reads in its
+    /// own way, such as a 3MF unzipped on the host, so `refresh` can tell when it changes.
+    func watch() async {
+        guard let stamp = try? await RemoteFiles.stamp(path, on: host) else { return }
+        diskModified = stamp.modified
+        diskSize = stamp.size
+        loading = false
+    }
+
     func load() async {
         loading = true
         defer { loading = false }
         do {
             if isImage || isPDF || isModel || isBinary {
-                data = try await RemoteFiles.readData(path, on: host)
+                let bytes = try await RemoteFiles.readData(path, on: host)
+                data = bytes
                 diskModified = try? await RemoteFiles.modified(path, on: host)
+                diskSize = UInt64(bytes.count)
                 decodedImage = nil
                 error = nil
+                version += 1
                 return
             }
             let (contents, mod) = try await RemoteFiles.read(path, on: host)
             text = contents
             savedText = contents
             diskModified = mod
+            diskSize = UInt64(contents.utf8.count)
             error = nil
             conflict = false
+            version += 1
         } catch {
             self.error = RemoteFiles.describe(error, path: path, host: host)
         }
@@ -101,6 +120,7 @@ final class RemoteDocument: Identifiable {
             }
             let snapshot = text
             diskModified = try await RemoteFiles.write(snapshot, to: path, on: host)
+            diskSize = UInt64(snapshot.utf8.count)
             savedText = snapshot
             conflict = false
             error = nil
@@ -113,17 +133,31 @@ final class RemoteDocument: Identifiable {
     /// in line by line, unless both changed the same lines; then saving asks which to keep.
     func refresh() async {
         guard !loading, !saving, let known = diskModified,
-              let current = try? await RemoteFiles.modified(path, on: host),
-              current.timeIntervalSince(known) > 0.5, current != clashed else { return }
-        if data != nil {
+              let stamp = try? await RemoteFiles.stamp(path, on: host), let current = stamp.modified,
+              stamp.differs(from: FileStamp(modified: known, size: diskSize)), current != clashed else { return }
+        if kind != .markdown, kind != .text, kind != .scad {
+            // Read by its view in its own way: noted, and the view reads it again.
+            guard data != nil else {
+                diskModified = current
+                diskSize = stamp.size
+                version += 1
+                return
+            }
             guard let new = try? await RemoteFiles.readData(path, on: host), diskModified == known else { return }
             data = new
             decodedImage = nil
             diskModified = current
+            diskSize = UInt64(new.count)
+            version += 1
             return
         }
         guard let (theirs, modified) = try? await RemoteFiles.read(path, on: host),
               !saving, diskModified == known else { return }
+        diskSize = UInt64(theirs.utf8.count)
+        guard theirs != savedText else {
+            diskModified = modified
+            return
+        }
         guard let merged = TextMerge.merge(base: savedText, ours: text, theirs: theirs) else {
             clashed = current
             return
@@ -132,6 +166,7 @@ final class RemoteDocument: Identifiable {
         savedText = theirs
         diskModified = modified
         clashed = nil
+        version += 1
     }
 }
 

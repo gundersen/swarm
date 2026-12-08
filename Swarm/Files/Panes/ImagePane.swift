@@ -24,7 +24,7 @@ struct ImagePane: View {
                     .id(doc.id)
                     .transition(.opacity)
             } else if let error = doc.error {
-                LoadFailedState(name: doc.name, symbol: "photo.badge.exclamationmark", error: error) { await doc.load() }
+                LoadFailedState(name: doc.name, host: doc.host, symbol: "photo.badge.exclamationmark", error: error) { await doc.load() }
                     .transition(.opacity)
             } else {
                 Loading()

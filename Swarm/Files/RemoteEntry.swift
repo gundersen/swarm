@@ -46,3 +46,17 @@ struct RemoteEntry: Identifiable, Hashable {
 
     var isHidden: Bool { name.hasPrefix(".") }
 }
+
+/// A file's modification time and size on the host.
+struct FileStamp: Equatable {
+    var modified: Date?
+    var size: UInt64?
+
+    /// Changed: modified later, or the same second at another size, since SFTP counts
+    /// modification times in whole seconds.
+    func differs(from known: FileStamp) -> Bool {
+        if let now = modified, let then = known.modified, now.timeIntervalSince(then) > 0.5 { return true }
+        if let now = size, let then = known.size, now != then { return true }
+        return false
+    }
+}

@@ -278,6 +278,8 @@ To preview 3MF files, install `unzip` on the machine. To preview `.scad` files, 
 
 Your machines push to your iPhone or iPad when Claude Code needs you, while Swarm is closed, and when an agent finishes if you want that too. Each machine sends its own pushes with your APNs key, so no server sits in between. Pushes work with Claude Code; Codex and Pi don't have the hooks yet.
 
+While the Live Activity shows, your machines also wake Swarm in the background so it shows the newest message. The wake is a silent push with nothing about your sessions in it: Swarm reads them itself. The machine with the key sends at most one every 5 minutes per phone.
+
 Before you start, Swarm runs on your iPhone or iPad and shows your sessions. If it doesn't yet, follow [Installation](#installation) first. Apple sends pushes only to apps signed by a paid developer account, the one from [Requirements](#your-mac).
 
 You set this up once. Each step says where to run it.

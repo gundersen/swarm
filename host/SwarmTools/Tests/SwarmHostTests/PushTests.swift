@@ -96,7 +96,7 @@ struct PushTests {
     @Test func relayLines() throws {
         let push = OutgoingPush.make(for: Self.phone(), session: Self.session, kind: .needs, title: "api", body: "x\ty", sound: true)
         let line = push.relayLine
-        #expect(line.split(separator: "\t").count == 5)
+        #expect(line.split(separator: "\t").count == 6)
         #expect(OutgoingPush.fromRelayLine(line) == push)
         #expect(OutgoingPush.fromRelayLine("bad\tsandbox\tt\t-\tAAAA") == nil)
         let answers = OutgoingPush.relayResults("Welcome!\n\(Self.token) ok\nmotd \(String(repeating: "cd", count: 32)) fail:BadTopic\n")
@@ -153,5 +153,27 @@ struct PushTests {
         #expect(ProviderToken.cached("1000 abc.def.ghi\n", now: 1000 + 2399) == "abc.def.ghi")
         #expect(ProviderToken.cached("1000 abc.def.ghi\n", now: 1000 + 2400) == nil)
         #expect(ProviderToken.cached("garbage", now: 1000) == nil)
+    }
+
+    @Test func aLiveActivityPhoneIsWoken() throws {
+        let live = Self.phone("LIVE=1\n")
+        #expect(live.isLive && !Self.phone().isLive)
+        let wake = OutgoingPush.wake(for: live)
+        #expect(wake.isBackground && wake.collapse.isEmpty)
+        let aps = try #require((try JSONSerialization.jsonObject(with: wake.payload) as? [String: Any])?["aps"] as? [String: Any])
+        #expect(aps.count == 1 && aps["content-available"] as? Int == 1)
+        let alert = OutgoingPush.make(for: live, session: Self.session, kind: .done, title: "api", body: "Done.", sound: false)
+        let alertAps = try #require((try JSONSerialization.jsonObject(with: alert.payload) as? [String: Any])?["aps"] as? [String: Any])
+        #expect(alertAps["content-available"] as? Int == 1)
+        #expect(alert.wakesApp && wake.wakesApp)
+        let plain = OutgoingPush.make(for: Self.phone(), session: Self.session, kind: .done, title: "api", body: "Done.", sound: false)
+        #expect(!String(decoding: plain.payload, as: UTF8.self).contains("content-available") && !plain.wakesApp)
+    }
+
+    @Test func theRelayKeepsThePushType() {
+        let wake = OutgoingPush.wake(for: Self.phone("LIVE=1\n"))
+        #expect(OutgoingPush.fromRelayLine(wake.relayLine) == wake)
+        let old = wake.relayLine.split(separator: "\t").prefix(5).joined(separator: "\t")
+        #expect(OutgoingPush.fromRelayLine(old)?.type == "alert")
     }
 }

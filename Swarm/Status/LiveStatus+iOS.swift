@@ -16,8 +16,13 @@ final class LiveStatus {
     /// Whether the last scan had a session waiting, with unread news, or reporting progress.
     private(set) var hasContent = false
     @ObservationIgnored private var watcher: Task<Void, Never>?
+    /// The last update on its way to the activity, which a background wake waits for before iOS suspends the app.
+    @ObservationIgnored private var updating: Task<Void, Never>?
     /// The last scan, so `show()` can start the activity without waiting for the next.
     @ObservationIgnored private var lastScan: (sessions: [TmuxSession], hidden: Set<String>, unread: Set<String>)?
+
+    /// Whether the activity shows, so the hosts know to wake the app to update it.
+    var isShowing: Bool { activity != nil }
 
     /// Whether Settings offers to show it: there's something to show, and it isn't showing.
     var canShow: Bool { hasContent && activity == nil && NotifySettings.shared.live != .off }
@@ -75,14 +80,15 @@ final class LiveStatus {
         }
         guard !dismissed else { return }
         adopt()
-        // Most pressing first: a question for you, then replies you haven't read, then news from work in progress.
         /// The agent's last reply from its transcript, or the latest message on its screen.
         func news(_ s: TmuxSession) -> String? { clean(s.news) }
-        let rows: [SwarmActivity.Row] =
-            waiting.map { .init(kind: .waiting, name: $0.name,
-                                detail: clean($0.screen.prompt?.question) ?? news($0) ?? "Waiting for you") }
-            + fresh.map { .init(kind: .fresh, name: $0.name, detail: news($0) ?? clean($0.title)) }
-            + reporting.map { .init(kind: .working, name: $0.name, detail: news($0)) }
+        // Most pressing first: a question for you, then replies you haven't read, then news from work in progress.
+        let pressing: [(row: SwarmActivity.Row, at: Date)] =
+            waiting.map { (.init(kind: .waiting, name: $0.name,
+                                 detail: clean($0.screen.prompt?.question) ?? news($0) ?? "Waiting for you"), latest($0)) }
+            + fresh.map { (.init(kind: .fresh, name: $0.name, detail: news($0) ?? clean($0.title)), latest($0)) }
+            + reporting.map { (.init(kind: .working, name: $0.name, detail: news($0)), latest($0)) }
+        let rows = Self.newestFirst(pressing)
         var state = SwarmActivity.ContentState(
             waiting: waiting.count, working: working.count, fresh: fresh.count,
             rows: Array(rows.prefix(3)), news: rows.count, updated: last?.updated ?? .now)
@@ -93,7 +99,11 @@ final class LiveStatus {
         let content = ActivityContent(state: state, staleDate: Date.now.addingTimeInterval(30 * 60))
         if let activity {
             let id = activity.id
-            Task { await Self.update(id, to: content) }
+            let previous = updating
+            updating = Task {
+                await previous?.value
+                await Self.update(id, to: content)
+            }
             return
         }
         guard UIApplication.shared.applicationState != .background else {
@@ -112,6 +122,21 @@ final class LiveStatus {
             last = nil
             log.error("request failed: \(String(describing: error), privacy: .public)")
         }
+    }
+
+    /// The newest message on top, whatever its kind, then the rest most pressing first: the card
+    /// shows two rows, and the newest message was cut off below older ones.
+    static func newestFirst(_ rows: [(row: SwarmActivity.Row, at: Date)]) -> [SwarmActivity.Row] {
+        guard let newest = rows.indices.max(by: { rows[$0].at < rows[$1].at }) else { return [] }
+        var ordered = rows.map(\.row)
+        ordered.insert(ordered.remove(at: newest), at: 0)
+        return ordered
+    }
+
+    /// Returns once the activity shows the last update, for a background wake to wait on before
+    /// iOS suspends the app.
+    func finishUpdates() async {
+        await updating?.value
     }
 
     /// Adopts the activity still showing after a relaunch, if this build started it.

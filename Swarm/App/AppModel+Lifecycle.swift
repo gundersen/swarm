@@ -55,10 +55,12 @@ extension AppModel {
         }
     }
 
-    /// One scan on a background wake so the Live Activity and alerts catch up.
+    /// One scan on a background wake so the Live Activity and alerts catch up. Returns once the
+    /// activity shows it: iOS suspends the app when this returns.
     func backgroundRefresh() async {
         BackgroundRefresh.schedule()
         await sessions.refresh()
+        await LiveStatus.shared.finishUpdates()
     }
     #endif
 
