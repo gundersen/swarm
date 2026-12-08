@@ -9,7 +9,8 @@ final class ComposerModel {
     let conversation: Conversation
     var draft = ""
     var focused = false
-    let attachments = ComposerAttachments()
+    /// Kept per session in `ComposerAttachmentStore`, so they outlast this model when you switch sessions.
+    let attachments: ComposerAttachments
     let personalData = PersonalDataChecker()
     let voice = VoiceInput()
     var sendError: String?
@@ -27,6 +28,7 @@ final class ComposerModel {
 
     init(conversation: Conversation) {
         self.conversation = conversation
+        attachments = ComposerAttachmentStore.shared.attachments(for: conversation.session.id)
     }
 
     /// Where the draft is kept per session, across switching and relaunching.
