@@ -9,6 +9,9 @@ final class ComposerModel {
     let conversation: Conversation
     var draft = ""
     var focused = false
+    /// The focus asked for is only a convenience, made when the session opened: it gives way to a
+    /// field that already has the keyboard. A request you make, such as Quote in Reply, does not.
+    var focusYields = false
     /// Kept per session in `ComposerAttachmentStore`, so they outlast this model when you switch sessions.
     let attachments: ComposerAttachments
     let personalData = PersonalDataChecker()
@@ -89,6 +92,7 @@ final class ComposerModel {
         switch material.kind {
         case .quote(let text):
             draft = ComposerDraft.quoting(text, into: draft)
+            focusYields = false
             focused = true
         case .image(let data, let ext, let marksUp):
             let image = PastedImage(data: data, ext: ext, preview: PlatformImage(data: data))
@@ -114,6 +118,7 @@ final class ComposerModel {
 
     func complete(_ command: SlashCommand) {
         draft = "/\(command.name) "
+        focusYields = false
         focused = true
     }
 
@@ -155,6 +160,7 @@ final class ComposerModel {
             return
         }
         add(image)
+        focusYields = false
         focused = true
     }
 

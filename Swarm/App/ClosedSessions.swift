@@ -15,7 +15,9 @@ struct ClosedSession: Equatable {
         host = s.host
         name = s.name
         path = s.path
-        run = s.run.flatMap { run in s.agent?.resumeCommand(conversation: run.conversation) } ?? s.agent?.command
+        // An agent that hasn't registered its conversation yet reports an empty id: start it fresh.
+        let conversation = s.run?.conversation ?? ""
+        run = (conversation.isEmpty ? nil : s.agent?.resumeCommand(conversation: conversation)) ?? s.agent?.command
     }
 
     init(host: String, name: String, path: String, run: String?) {

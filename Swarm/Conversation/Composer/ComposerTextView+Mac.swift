@@ -3,6 +3,7 @@ import AppKit
 
 /// The composer's text field on the Mac: an NSTextView with the same interface as the iOS one.
 /// Grows to `maxLines`, then scrolls; Return sends and Shift-Return makes a new line, or as the setting says.
+/// In the expanded editor Return always makes a new line and Command-Return sends.
 struct ComposerTextView: NSViewRepresentable {
     @Environment(\.imageDropHandler) private var imageDropHandler
     @Binding var text: String
@@ -22,6 +23,8 @@ struct ComposerTextView: NSViewRepresentable {
     var onListKey: ((ComposerListKey) -> Bool)? = nil
     /// Read by the iOS field; the Mac's asks `onListKey` on every Return.
     var returnSends = false
+    /// Gives the keyboard up to another editable field that has it, rather than taking it.
+    var focusYields = false
     /// Ranges to mark, such as personal data, and their color.
     var marks: [NSRange] = []
     var markColor: NSColor = .systemYellow
@@ -87,6 +90,7 @@ struct ComposerTextView: NSViewRepresentable {
         view.suggestion = suggestion
         view.completion = completion
         view.onListKey = onListKey
+        view.returnMakesNewLine = fillsHeight
         view.string = text
         context.coordinator.restyle(view)
         scroll.documentView = view
@@ -115,7 +119,18 @@ struct ComposerTextView: NSViewRepresentable {
         }
         let isFirst = view.window?.firstResponder === view
         if focused, !isFirst, view.window != nil {
-            DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+            let yields = focusYields
+            DispatchQueue.main.async {
+                guard let window = view.window, window.firstResponder !== view else { return }
+                // When the session opened, another field may have had the keyboard, such as Find, a
+                // file's editor or another pane's composer: leave it there, and drop the request so a
+                // later update doesn't retry it.
+                if yields, let other = window.firstResponder as? NSTextView, other.isEditable {
+                    focused = false
+                    return
+                }
+                window.makeFirstResponder(view)
+            }
         } else if !focused, isFirst {
             DispatchQueue.main.async { view.window?.makeFirstResponder(nil) }
         }

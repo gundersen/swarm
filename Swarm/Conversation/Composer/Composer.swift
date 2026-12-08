@@ -79,6 +79,7 @@ struct Composer: View {
             model.restoreDraft()
             #if os(macOS)
             // Opening a session puts the cursor in the field, so you can type without clicking it.
+            model.focusYields = true
             model.focused = true
             #endif
             #if DEBUG
@@ -145,6 +146,7 @@ struct Composer: View {
                          completion: model.commands.highlighted.map { "/\($0.name) " },
                          onListKey: { model.commandKey($0, send: send) },
                          returnSends: model.returnSends,
+                         focusYields: model.focusYields,
                          marks: checksPersonalData ? model.personalData.marks(in: model.draft) : [],
                          markColor: model.personalData.markColor)
             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -223,6 +225,7 @@ struct Composer: View {
         Task {
             try? await Task.sleep(for: .seconds(1))
             if expand { showsExpandedEditor = true; return }
+            model.focusYields = false
             model.focused = true
             guard DebugFlag.hideKeyboard.isSet else { return }
             try? await Task.sleep(for: .seconds(3))

@@ -27,6 +27,10 @@ struct ClosedSessionsTests {
         #expect(ClosedSession(Self.session(command: "pi", run: Self.run("pi", conversation: "p1")))?.run == "pi --session 'p1'")
     }
 
+    @Test func anAgentWithNoConversationYetStartsFresh() {
+        #expect(ClosedSession(Self.session(command: "2.1.339", run: Self.run("claude", conversation: "")))?.run == "claude")
+    }
+
     @Test func aPlainShellReopensEmpty() {
         #expect(ClosedSession(Self.session())?.run == nil)
     }

@@ -267,13 +267,13 @@ struct TextPane: View {
             VStack(alignment: .leading, spacing: Space.l) {
                 if !properties.isEmpty { FrontMatterView(properties: properties) }
                 #if os(macOS)
-                if !presenting {
+                if !presenting, body.utf8.count <= Self.selectableLimit {
                     selectableBlocks(blocks)
                 } else {
-                    blockViews(blocks, base: base)
+                    blockViews(blocks, all: blocks, base: base)
                 }
                 #else
-                blockViews(blocks, base: base)
+                blockViews(blocks, all: blocks, base: base)
                 #endif
             }
                 .frame(maxWidth: Space.readable * bodySize / Self.baseSize, alignment: .leading)
@@ -292,7 +292,10 @@ struct TextPane: View {
         .background(Theme.document)
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == nil || url.isFileURL {
-                onOpenLink(url.isFileURL ? url.path : url.relativeString)
+                // The native view hands over links unresolved, so a relative one still has its escapes
+                // (My%20Note.md, Notes%23Draft.md). Its path is decoded and leaves out any #fragment;
+                // a bare #anchor has no path and goes nowhere.
+                if !url.path.isEmpty { onOpenLink(url.path) }
                 return .handled
             }
             return url.isSafeToOpenExternally ? .systemAction : .discarded
@@ -300,6 +303,10 @@ struct TextPane: View {
     }
 
     #if os(macOS)
+    /// Past this many bytes a document keeps a view per block: one native view lays out the
+    /// whole run at once, which stalls opening and resizing a very large file.
+    static let selectableLimit = 200_000
+
     /// Runs of text blocks as one native text view each, so a drag selects across paragraphs and
     /// DysLex can read a whole document; blocks with images keep MarkdownUI, which draws them.
     private func selectableBlocks(_ blocks: [MarkdownBlock]) -> some View {
@@ -308,7 +315,7 @@ struct TextPane: View {
         return VStack(alignment: .leading, spacing: Space.m) {
             ForEach(runs) { run in
                 if run.isImage {
-                    blockViews(run.blocks, base: base)
+                    blockViews(run.blocks, all: blocks, base: base)
                 } else {
                     SelectableReply(source: run.text, size: bodySize, finding: nil)
                 }
@@ -318,7 +325,8 @@ struct TextPane: View {
     #endif
 
     /// A view per block, so each can open the editor at its line.
-    private func blockViews(_ blocks: [MarkdownBlock], base: URL) -> some View {
+    /// `all` is the whole document's blocks, so Copy Section finds headings outside `blocks`.
+    private func blockViews(_ blocks: [MarkdownBlock], all: [MarkdownBlock], base: URL) -> some View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
                         Markdown(Self.stripHTML(block.text), baseURL: base)
@@ -328,7 +336,8 @@ struct TextPane: View {
                             .textMenu(presenting ? [] : [
                                 TextMenuItem(title: "Edit", symbol: "pencil") { edit(at: block.line) },
                                 TextMenuItem(title: "Copy Section", symbol: "text.page") {
-                                    Pasteboard.string = Self.section(around: index, in: blocks, source: preview)
+                                    let at = all.firstIndex { $0.id == block.id } ?? index
+                                    Pasteboard.string = Self.section(around: at, in: all, source: preview)
                                 },
                                 TextMenuItem(title: "Copy Document", symbol: "doc.on.clipboard") { Pasteboard.string = preview },
                             ])
