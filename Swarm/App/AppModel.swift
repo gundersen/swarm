@@ -374,6 +374,7 @@ final class AppModel {
     func discardState(for id: String) {
         conversations[id]?.end()
         conversations[id] = nil
+        ComposerAttachmentStore.shared.discard(id)
         files.discardState(for: id)
         chosenModes[id] = nil
         screenInPanel[id] = nil
