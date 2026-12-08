@@ -33,12 +33,44 @@ import SwiftUI
         settle()
         precondition(text.selectedRange() == selection)
         precondition(text.frame.height > 30 && text.frame.width <= 600)
+        // The text is laid out at the frame's width and fits inside the frame, settled and across resizes.
+        func checkFits(_ tag: String) {
+            let container = text.textContainer!, layout = text.layoutManager!
+            layout.ensureLayout(for: container)
+            let used = layout.usedRect(for: container)
+            precondition(text.clipsToBounds, "\(tag): reply does not clip to its frame")
+            precondition(abs(container.containerSize.width - text.frame.width) < 0.5,
+                         "\(tag): laid out at \(container.containerSize.width), frame \(text.frame.width)")
+            precondition(used.width <= text.frame.width + 0.5 && used.height <= text.frame.height + 0.5,
+                         "\(tag): text \(used.size) overflows frame \(text.frame.size)")
+            // The separately measured height matches the live layout, tables included.
+            precondition(text.frame.height - used.height < 1.5,
+                         "\(tag): frame \(text.frame.height) taller than text \(used.height)")
+        }
+        let long = (0..<12).map { "Paragraph \($0) with enough words in it to wrap across a narrow column of reply text." }
+            .joined(separator: "\n\n")
+        host.rootView = SelectableReply(source: long, size: 14, finding: nil)
+        settle(); checkFits("wide")
+        let wideHeight = text.frame.height
+        host.frame = NSRect(x: 0, y: 0, width: 260, height: 300)
+        settle(); checkFits("narrow")
+        precondition(text.frame.height > wideHeight, "narrow column did not grow the reply")
+        host.rootView = SelectableReply(source: long + "\n\nOne more streamed paragraph that also wraps.", size: 14, finding: nil)
+        settle(); checkFits("streamed while narrow")
+        host.frame = NSRect(x: 0, y: 0, width: 600, height: 300)
+        settle(); checkFits("wide again")
+        precondition(text.frame.height < wideHeight + 60, "reply kept its narrow height after widening")
+        let table = "Before the table.\n\n| Name | Value |\n| :--- | ---: |\n| alpha with a longer cell that wraps in a narrow column | 42 |\n| beta | 7 |\n\nAfter the table."
+        host.rootView = SelectableReply(source: table, size: 14, finding: nil)
+        settle(); checkFits("table wide")
+        host.frame = NSRect(x: 0, y: 0, width: 260, height: 300)
+        settle(); checkFits("table narrow")
         if CommandLine.arguments.count > 1 {
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
             try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
         }
-        print("Selectable reply integration passed: stable native view, streaming selection, multi-paragraph/code copy, zoom, layout")
+        print("Selectable reply integration passed: stable native view, streaming selection, multi-paragraph/code copy, zoom, layout, text fits its frame across resizes, tables")
         withExtendedLifetime(window) {}
     }
 }
