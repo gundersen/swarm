@@ -271,7 +271,10 @@ case $cmd in
     path=$1; [ -n "$path" ] || { usage; exit 2; }
     [ -n "$TMUX_PANE" ] || { echo "swarm: open shows a file in this tmux session's Files panel; run it inside one" >&2; exit 1; }
     case $path in /*) ;; *) path="$PWD/$path" ;; esac
+    # Written plainly, as the Swift tool does: $TMPDIR ends in a slash, so $TMPDIR/x gives a //.
+    path=$(printf '%s\n' "$path" | awk -F/ '{ n = 0; for (i = 1; i <= NF; i++) { if ($i == "" || $i == ".") continue; if ($i == "..") { if (n) n--; continue } p[++n] = $i } s = ""; for (i = 1; i <= n; i++) s = s "/" p[i]; print (s == "" ? "/" : s) }')
     [ -e "$path" ] || { echo "swarm: no file or folder at $path" >&2; exit 1; }
+    [ -r "$path" ] || { echo "swarm: can't read $path" >&2; exit 1; }
     name=$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}') || exit 1
     tell_app "$(socket)/$name" open "$path"
     ;;

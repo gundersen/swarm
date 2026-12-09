@@ -1,5 +1,6 @@
 import SwiftUI
 import Observation
+import os
 
 /// Each session's files panel: its open folders and files, and a note when a link led nowhere.
 @MainActor
@@ -68,6 +69,8 @@ final class FilePanels {
         let fallback = path.hasPrefix("/") || path.hasPrefix("~")
             ? path : ((folders.first ?? session.path) as NSString).appendingPathComponent(path)
         let found = await RemoteFiles.resolve(path, from: folders, on: host)
+        let outcome = found.map { $0.isDirectory ? "a folder" : "a file" } ?? "not found"
+        Logger.files.notice("open in \(session.id, privacy: .public): \(outcome, privacy: .public)")
         if let found, found.isDirectory {
             browseFiles(for: session.id, from: found.path)
         } else if let found, reveal {

@@ -177,3 +177,16 @@ struct LineTests {
         #expect(Tmux.screen(captured, lines: 2) == "two\nthree")
     }
 }
+
+struct OpenPathTests {
+    @Test func aPathUnderTMPDIRLosesItsDoubleSlash() {
+        #expect(OpenPath.clean("/var/folders/z5/abc/T//compare.html") == "/var/folders/z5/abc/T/compare.html")
+    }
+
+    @Test func dotsAreResolvedWithoutTouchingTheDisk() {
+        #expect(OpenPath.clean("/Users/me/project/./docs/../README.md") == "/Users/me/project/README.md")
+        #expect(OpenPath.clean("/../etc/hosts") == "/etc/hosts")
+        #expect(OpenPath.clean("/tmp/") == "/tmp")
+        #expect(OpenPath.clean("/") == "/")
+    }
+}

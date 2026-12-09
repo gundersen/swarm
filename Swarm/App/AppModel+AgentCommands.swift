@@ -15,8 +15,17 @@ extension AppModel {
     /// The session stays where it is in the list: one you're looking at shows the file at once,
     /// another has it waiting when you open it.
     func showFile(_ path: String, in id: String) {
-        guard let s = session(id: id), let host = hosts.host(named: s.host) else { return }
-        Task { await files.openLink(path, from: [s.path], for: s, host: host, reveal: true) }
+        Task {
+            // A session started moments ago, or since the last scan, isn't in the list yet:
+            // scan once before giving up on it.
+            if session(id: id) == nil { await sessions.refresh() }
+            guard let s = session(id: id), let host = hosts.host(named: s.host) else {
+                Logger.files.notice("swarm open for \(id, privacy: .public): no such session")
+                return
+            }
+            Logger.files.notice("swarm open for \(id, privacy: .public)")
+            await files.openLink(path, from: [s.path], for: s, host: host, reveal: true)
+        }
     }
 
     /// A request for another host, or for every host (`AgentRequest`). Checked before anything runs;
