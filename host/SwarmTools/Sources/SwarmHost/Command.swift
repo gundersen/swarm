@@ -215,3 +215,19 @@ public enum SwarmCommand: Equatable, Sendable {
         }
     }
 }
+
+/// The path `swarm open` sends the app, written plainly: `$TMPDIR/x.html` gives `/var/folders/.../T//x.html`.
+public enum OpenPath {
+    /// `path`, absolute, without empty, `.` or `..` parts. Symlinks stay as they are.
+    public static func clean(_ path: String) -> String {
+        var parts: [Substring] = []
+        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
+            switch part {
+            case ".": continue
+            case "..": if !parts.isEmpty { parts.removeLast() }
+            default: parts.append(part)
+            }
+        }
+        return "/" + parts.joined(separator: "/")
+    }
+}

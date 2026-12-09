@@ -77,6 +77,14 @@ struct ConversationView: View {
             // mid-click loops AppKit layout and aborts; on Mac the link resigns focus first for the same reason.
             .environment(\.openURL, OpenURLAction { url in
                 guard let path = FileLinks.path(of: url) else { return url.isSafeToOpenExternally ? .systemAction : .discarded }
+                #if os(macOS)
+                // A file:// link to something the file panel can't show, such as a movie or a Word
+                // file, opens in its own app when the session runs on this Mac.
+                if url.isFileURL, FileKind(name: path) == .binary, conversation.host.isThisMac {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                    return .handled
+                }
+                #endif
                 let folders = [conversation.agentFolder, conversation.session.path].compactMap { $0 }
                 Task { @MainActor in
                     #if os(macOS)
