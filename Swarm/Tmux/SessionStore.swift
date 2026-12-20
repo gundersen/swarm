@@ -473,6 +473,23 @@ final class SessionStore {
 
     // MARK: - Actions
 
+    /// A session as Reopen Closed Session starts it again: its folder, its agent's conversation,
+    /// and its group, tag, icon and place in the list.
+    func saved(_ s: TmuxSession) -> SessionRestore.Saved? {
+        SessionRestore.saved([s], order: marks.order, placed: marks.placed) { marks[$0] }.first
+    }
+
+    /// Starts a closed session again as the restore after a reboot does, then scans its machine,
+    /// so it shows up with its marks back. Returns its id, or nil when nothing was started, such as
+    /// when a session by that name runs again already.
+    func reopen(_ saved: SessionRestore.Saved, on host: Host) async -> String? {
+        guard let started = try? await pool.run(SessionRestore.command([saved], host: host.name, boot: nil), on: host),
+              let id = started.first else { return nil }
+        restore.started([saved], host: host.name)
+        await refresh()
+        return id
+    }
+
     func kill(_ s: TmuxSession) async throws {
         guard let host = hosts.host(named: s.host) else { return }
         sessions.removeAll { $0.id == s.id }

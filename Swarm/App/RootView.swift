@@ -36,13 +36,16 @@ struct RootView: View {
         .confirmationDialog(window.confirmEnd.map { "End \($0.name)?" } ?? "",
                             isPresented: Binding(presenting: Bindable(window).confirmEnd),
                             titleVisibility: .visible) {
+            // Return cancels: with End Session as the default, Command-W then Return ended a session by accident.
+            Button("Cancel", role: .cancel) { window.confirmEnd = nil }
+                .keyboardShortcut(.defaultAction)
             Button("End Session", role: .destructive) {
                 if let s = window.confirmEnd { model.endSession(s) }
                 window.confirmEnd = nil
             }
-            .keyboardShortcut(.defaultAction)
         } message: {
-            Text("Everything running in it stops.")
+            Text((window.confirmEnd.flatMap(ClosedSessions.running(in:)).map { "\($0) is running in it and stops. " } ?? "")
+                 + "Shift-Command-T reopens the session.")
         }
         .sheet(isPresented: Bindable(window).showShortcuts) { ShortcutsView().leadingSheet() }
         #if os(macOS)
