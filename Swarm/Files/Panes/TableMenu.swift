@@ -33,20 +33,7 @@ private struct TableMenu: ViewModifier {
         view.menu {
             guard let table = CopiedTable(markdown: content.renderMarkdown()) else { return [] }
             let title = markdownSource.flatMap { CopiedTable.title(before: table, in: $0) }
-            var actions = [MenuAction("Copy Table", symbol: "tablecells") { Pasteboard.setTable(table) }]
-            if let title {
-                actions.append(MenuAction("Copy Image", symbol: "photo") { copyImage(table, title: nil) })
-                actions.append(MenuAction("Copy Image with Header", symbol: "photo") { copyImage(table, title: title) })
-                actions.append(MenuAction("Share Image", symbol: "square.and.arrow.up", children: [
-                    MenuAction("Without Header…", symbol: "photo") { shareImage(table, title: nil, suggestedTitle: title) },
-                    MenuAction("With Header…", symbol: "photo") { shareImage(table, title: title, suggestedTitle: title) },
-                ]))
-            } else {
-                actions.append(MenuAction("Copy Image", symbol: "photo") { copyImage(table, title: nil) })
-                actions.append(MenuAction("Share Image…", symbol: "square.and.arrow.up") {
-                    shareImage(table, title: nil, suggestedTitle: nil)
-                })
-            }
+            var actions = TableActions.items(table, title: title, textSize: textSize, colorScheme: colorScheme)
             #if !os(macOS)
             if let selectThreadBlock {
                 actions.append(MenuAction("Select Messages…", symbol: "checkmark.circle", action: selectThreadBlock))
@@ -59,15 +46,37 @@ private struct TableMenu: ViewModifier {
             TableMenuPreview(content: content, markdownSource: markdownSource, textSize: textSize)
         }
     }
+}
 
-    private func copyImage(_ table: CopiedTable, title: String?) {
+/// What a table's menu offers: Copy Table, and its picture copied or shared, with the title over it when there is one.
+/// Shared by MarkdownUI's tables and the Mac's selectable replies.
+enum TableActions {
+    @MainActor static func items(_ table: CopiedTable, title: String?, textSize: CGFloat, colorScheme: ColorScheme) -> [MenuAction] {
+        var actions = [MenuAction("Copy Table", symbol: "tablecells") { Pasteboard.setTable(table) }]
+        if let title {
+            actions.append(MenuAction("Copy Image", symbol: "photo") { copyImage(table, title: nil, textSize: textSize, colorScheme: colorScheme) })
+            actions.append(MenuAction("Copy Image with Header", symbol: "photo") { copyImage(table, title: title, textSize: textSize, colorScheme: colorScheme) })
+            actions.append(MenuAction("Share Image", symbol: "square.and.arrow.up", children: [
+                MenuAction("Without Header…", symbol: "photo") { shareImage(table, title: nil, suggestedTitle: title, textSize: textSize, colorScheme: colorScheme) },
+                MenuAction("With Header…", symbol: "photo") { shareImage(table, title: title, suggestedTitle: title, textSize: textSize, colorScheme: colorScheme) },
+            ]))
+        } else {
+            actions.append(MenuAction("Copy Image", symbol: "photo") { copyImage(table, title: nil, textSize: textSize, colorScheme: colorScheme) })
+            actions.append(MenuAction("Share Image…", symbol: "square.and.arrow.up") {
+                shareImage(table, title: nil, suggestedTitle: nil, textSize: textSize, colorScheme: colorScheme)
+            })
+        }
+        return actions
+    }
+
+    @MainActor private static func copyImage(_ table: CopiedTable, title: String?, textSize: CGFloat, colorScheme: ColorScheme) {
         if let png = TableImage.png(table, title: title, textSize: textSize, colorScheme: colorScheme) {
             Pasteboard.setImage(png, ext: "png")
             Haptics.success()
         }
     }
 
-    private func shareImage(_ table: CopiedTable, title: String?, suggestedTitle: String?) {
+    @MainActor private static func shareImage(_ table: CopiedTable, title: String?, suggestedTitle: String?, textSize: CGFloat, colorScheme: ColorScheme) {
         if let png = TableImage.png(table, title: title, textSize: textSize, colorScheme: colorScheme) {
             Haptics.tap()
             let stem = (suggestedTitle ?? "table")
