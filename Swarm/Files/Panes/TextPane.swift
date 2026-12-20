@@ -463,7 +463,9 @@ struct TextPane: View {
         .background(Theme.document)
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == nil || url.isFileURL {
-                onOpenLink(url.isFileURL ? url.path : url.relativeString)
+                // A relative link is percent-encoded in the Markdown (My%20Note.md, Notes%23Draft.md).
+                // Its path is decoded and leaves out any #fragment; a bare #anchor goes nowhere.
+                if !url.path.isEmpty { onOpenLink(url.path) }
                 return .handled
             }
             return url.isSafeToOpenExternally ? .systemAction : .discarded

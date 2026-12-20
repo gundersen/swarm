@@ -1,5 +1,6 @@
 import SwiftUI
 import Observation
+import os
 
 /// Each session's files panel: its open folders and files, and a note when a link led nowhere.
 @MainActor
@@ -95,9 +96,9 @@ final class FilePanels {
         }
     }
 
-    /// Follows a relative link in a markdown file to another file on the same host.
-    func follow(link: String, from doc: RemoteDocument, for terminalID: String) {
-        let clean = link.components(separatedBy: "#").first ?? link
+    /// Follows a relative link in a markdown file to another file on the same host. `link` is a
+    /// decoded path with no fragment, so a `#` in it is part of a file name.
+    func follow(link clean: String, from doc: RemoteDocument, for terminalID: String) {
         guard !clean.isEmpty else { return }
         let dir = (doc.path as NSString).deletingLastPathComponent
         let target = clean.hasPrefix("/") ? clean : (dir as NSString).appendingPathComponent(clean)
@@ -111,6 +112,8 @@ final class FilePanels {
         let fallback = path.hasPrefix("/") || path.hasPrefix("~")
             ? path : ((folders.first ?? session.path) as NSString).appendingPathComponent(path)
         let found = await RemoteFiles.resolve(path, from: folders, on: host)
+        let outcome = found.map { $0.isDirectory ? "a folder" : "a file" } ?? "not found"
+        Logger.files.notice("open in \(session.id, privacy: .public): \(outcome, privacy: .public)")
         if let found, found.isDirectory {
             browseFiles(for: session.id, from: found.path)
         } else if let found, reveal {

@@ -68,7 +68,17 @@ enum FileLinks {
         return found
     }
 
+    /// The path a link in a message points to: one this type made, or a `file://` URL an agent
+    /// wrote, which names a file on the session's host. Nil for any other link.
     static func path(of url: URL) -> String? {
+        if url.isFileURL {
+            // file://other-machine/... names a file elsewhere; the session's host can't show it.
+            guard url.host(percentEncoded: false).map({ $0.isEmpty || $0 == "localhost" }) ?? true else { return nil }
+            // url.standardized drops . and .. by their names alone; the host's disk isn't this one.
+            let path = url.standardized.path(percentEncoded: false)
+            guard !path.isEmpty else { return nil }
+            return path.replacingOccurrences(of: #"/{2,}"#, with: "/", options: .regularExpression)
+        }
         guard url.scheme == scheme else { return nil }
         let raw = url.absoluteString.dropFirst(scheme.count + 1)
         return String(raw).removingPercentEncoding
