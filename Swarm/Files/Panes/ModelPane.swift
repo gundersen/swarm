@@ -43,7 +43,7 @@ struct ModelPane: View {
         .fillsCanvas()
         .siblingKeys(doc)
         .paneBar(title: doc.name, subtitle: [doc.host.name, loadedModel?.size].compactMap { $0 }.joined(separator: " · "),
-                 isRoot: isRoot, onClose: onClose) { actions }
+                 isRoot: isRoot, hasOwnMenu: true, onClose: onClose) { actions }
         .animation(Motion.gentle, value: loadedModel != nil)
         .task(id: "\(doc.id) \(doc.version)") { await load() }
         .reloadsFromHost(doc)

@@ -37,6 +37,7 @@ struct TranscriptThread: Sendable {
         var text: String?
         var isError = false
         var images: [Data] = []
+        var at: Date?
     }
     /// When the line being read was recorded: the items it makes take this time.
     private var lineDate: Date?
@@ -74,7 +75,7 @@ struct TranscriptThread: Sendable {
 
     /// Merges news of a background task read apart from the lines, such as from the whole file.
     mutating func merge(_ updates: [(id: String, update: BackgroundTask.Update)]) {
-        for (id, update) in updates { mergeTask(id, update) }
+        for (id, update) in updates { mergeTask(id, update, history: false) }
     }
 
     /// Empties the thread for a transcript read again from the start. The session's details stay
@@ -114,6 +115,8 @@ struct TranscriptThread: Sendable {
                 if !history { news.arrivals.append(.imageSource(path)) }
             case .assistant(let text, let id):
                 append(.assistant(text), id: id)
+            case .thinking(let text, let id):
+                append(.thinking(text), id: id)
             case .tool(let call, let id):
                 tool(call, id: id)
             case .toolResult(let toolID, let text, let isError):
@@ -136,7 +139,13 @@ struct TranscriptThread: Sendable {
             case .workingDirectory(let path):
                 if !history || agentFolder == nil { agentFolder = path }
             case .backgroundTask(let id, let update):
-                mergeTask(id, update)
+                mergeTask(id, update, history: history)
+            case .taskList(let ids, let at):
+                // An old list can't speak for tasks that later lines, already read, moved on.
+                guard !history else { break }
+                for id in BackgroundTask.unlisted(in: tasks, listed: ids, at: at) {
+                    mergeTask(id, BackgroundTask.Update(status: .completed, at: at))
+                }
             case .settings(let model, let effort, let permissions):
                 news.settings.model = model ?? news.settings.model
                 news.settings.effort = effort ?? news.settings.effort
@@ -147,6 +156,18 @@ struct TranscriptThread: Sendable {
     }
 
     private mutating func append(_ kind: ChatItem.Kind, id: String) {
+        // Live-streaming transcripts (such as Desert Ant) update the active thinking/assistant
+        // item in place by repeating its id; replace within the recent tail to avoid duplicates.
+        switch kind {
+        case .assistant, .thinking:
+            let floor = max(items.count - 4, 0)
+            if let index = items[floor...].lastIndex(where: { $0.id == id }) {
+                replace(index, with: kind)
+                return
+            }
+        default:
+            break
+        }
         changedFrom = min(changedFrom ?? items.count, items.count)
         items.append(ChatItem(id: id, kind: kind, date: lineDate))
     }
@@ -154,8 +175,9 @@ struct TranscriptThread: Sendable {
     /// A call, with its result when that was read first.
     private mutating func tool(_ call: ToolCall, id: String) {
         var call = call
+        call.startedAt = call.startedAt ?? lineDate
         if let early = unmatchedResults.removeValue(forKey: call.id) {
-            if let text = early.text { attach(text, isError: early.isError, to: &call) }
+            if let text = early.text { attach(text, isError: early.isError, at: early.at, to: &call) }
             if !early.images.isEmpty { call.images = Array(early.images.prefix(Limits.imagesPerStep)) }
         }
         toolIndex[call.id] = items.count
@@ -168,9 +190,10 @@ struct TranscriptThread: Sendable {
         guard let index = toolIndex[toolID], index < items.count, case .tool(var call) = items[index].kind else {
             unmatchedResults[toolID, default: UnmatchedResult()].text = text
             unmatchedResults[toolID]?.isError = isError
+            unmatchedResults[toolID]?.at = lineDate
             return nil
         }
-        attach(text, isError: isError, to: &call)
+        attach(text, isError: isError, at: lineDate, to: &call)
         replace(index, with: .tool(call))
         return call
     }
@@ -185,10 +208,11 @@ struct TranscriptThread: Sendable {
         replace(index, with: .tool(call))
     }
 
-    private func attach(_ result: String, isError: Bool, to call: inout ToolCall) {
+    private func attach(_ result: String, isError: Bool, at: Date?, to call: inout ToolCall) {
         let kept = String(result.prefix(Limits.toolResultCharacters))
         call.result = kept
         call.isError = isError
+        call.finishedAt = at
         if !call.questions.isEmpty { call.questions = source.answers(inResult: kept, to: call.questions) }
     }
 
@@ -197,8 +221,8 @@ struct TranscriptThread: Sendable {
         items[index].kind = kind
     }
 
-    private mutating func mergeTask(_ id: String, _ update: BackgroundTask.Update) {
-        let task = BackgroundTask.merging(update, into: tasks[id], id: id)
+    private mutating func mergeTask(_ id: String, _ update: BackgroundTask.Update, history: Bool = false) {
+        let task = BackgroundTask.merging(update, into: tasks[id], id: id, history: history)
         if tasks[id] != task { tasks[id] = task }
     }
 

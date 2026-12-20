@@ -6,6 +6,7 @@ struct StatusIndicator: View {
     var size: CGFloat = 14
     /// False while laid out but hidden, so nothing animates out of sight.
     var running = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -14,13 +15,19 @@ struct StatusIndicator: View {
                 WorkingRing(size: size, running: running)
                     .transition(.opacity.combined(with: .scale(scale: 0.6)))
             case .needsYou:
-                Circle()
-                    .fill(Theme.attention)
-                    .frame(width: size * 0.6, height: size * 0.6)
-                    .phaseAnimator([1.0, 0.55]) { dot, phase in dot.opacity(phase) } animation: { _ in
-                        .easeInOut(duration: 1.1)
-                    }
-                    .transition(.opacity.combined(with: .scale(scale: 0.4)))
+                if running && !reduceMotion {
+                    Circle()
+                        .fill(Theme.attention)
+                        .frame(width: size * 0.6, height: size * 0.6)
+                        .phaseAnimator([1.0, 0.55]) { dot, phase in dot.opacity(phase) } animation: { _ in
+                            .easeInOut(duration: 1.1)
+                        }
+                        .transition(.opacity.combined(with: .scale(scale: 0.4)))
+                } else {
+                    Circle()
+                        .fill(Theme.attention)
+                        .frame(width: size * 0.6, height: size * 0.6)
+                }
             case .idle, .none:
                 EmptyView()
             }
@@ -55,15 +62,21 @@ private struct WorkingRing: View {
     }
 }
 
-/// A word next to the indicator, for places with room: "Working", "Needs you".
+/// A word next to the indicator, for places with room: "Working", "Needs you", or what the agent is doing now.
 struct StatusBadge: View {
     let state: AgentState
+    var detail: String? = nil
     var running = true
     var body: some View {
         if state == .needsYou || state == .working {
+            let label = state == .working ? (detail.flatMap { $0.isEmpty ? nil : $0 } ?? state.label) : state.label
             HStack(spacing: Space.xs + 2) {
                 StatusIndicator(state: state, size: 12, running: running)
-                Text(state.label)
+                Text(label)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
+                    .animation(running ? Motion.quick : nil, value: label)
             }
             .font(.footnote.weight(.medium))
             .foregroundStyle(state == .needsYou ? Theme.attention : .secondary)

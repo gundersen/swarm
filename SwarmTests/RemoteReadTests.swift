@@ -29,6 +29,38 @@ struct RemoteReadTests {
         #expect(TranscriptLocation(locateOutput: "id\n%1\nnot a path\n") == nil)
     }
 
+    @Test func clearedLiveAgentReportsEmptyLocation() throws {
+        let bare = try #require(TranscriptLocation(locateOutput: "@empty\n"))
+        #expect(bare.conversationID == nil)
+        #expect(bare.pane == nil)
+        #expect(bare.path == nil)
+
+        let withID = try #require(TranscriptLocation(locateOutput: "new-id\n\n@empty\n"))
+        #expect(withID.conversationID == "new-id")
+        #expect(withID.pane == nil)
+        #expect(withID.path == nil)
+    }
+
+    @Test func slashCommandsCoverAllTranscriptAgents() {
+        let agy = AntigravityTranscripts()
+        #expect(agy.startsNewConversation("/clear"))
+        #expect(agy.startsNewConversation("/new"))
+        #expect(!agy.startsNewConversation("/compact"))
+        #expect(!agy.startsNewConversation("/model gemini-4-neon"))
+        #expect(AntigravityTranscripts.builtIns.contains { $0.name == "clear" })
+        #expect(AntigravityTranscripts.builtIns.contains { $0.name == "new" })
+        #expect(AntigravityTranscripts.builtIns.contains { $0.name == "swarm" })
+        #expect(ClaudeTranscripts.builtIns.contains { $0.name == "clear" })
+        #expect(ClaudeTranscripts.builtIns.contains { $0.name == "effort" })
+        #expect(ClaudeTranscripts.builtIns.contains { $0.name == "rename" })
+        #expect(CodexTranscripts.builtIns.contains { $0.name == "new" })
+        #expect(CodexTranscripts.builtIns.contains { $0.name == "clear" })
+        #expect(CodexTranscripts.builtIns.contains { $0.name == "compact" })
+        #expect(PiTranscripts.builtIns.contains { $0.name == "new" })
+        #expect(PiTranscripts.builtIns.contains { $0.name == "thinking" })
+        #expect(PiTranscripts.builtIns.contains { $0.name == "compact" })
+    }
+
     @Test func thePanesFolderIsTrimmedAndMayBeMissing() {
         let command = TmuxCommand(Self.session()).currentPath
         #expect(command.retry == .idempotent)

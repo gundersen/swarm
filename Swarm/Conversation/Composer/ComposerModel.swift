@@ -9,16 +9,10 @@ final class ComposerModel {
     let conversation: Conversation
     var draft = ""
     var focused = false
-    /// The focus asked for is only a convenience, made when the session opened: it gives way to a
-    /// field that already has the keyboard. A request you make, such as Quote in Reply, does not.
-    var focusYields = false
-    /// Kept per session in `ComposerAttachmentStore`, so they outlast this model when you switch sessions.
-    let attachments: ComposerAttachments
+    let attachments = ComposerAttachments()
     let personalData = PersonalDataChecker()
     let voice = VoiceInput()
     var sendError: String?
-    var receivingImages = 0
-    private(set) var hapticTrigger = 0
     /// Bumped when a send is held back for what the check found.
     private(set) var nudge = 0
     /// The slash commands that match what's typed, found once per change of the draft or the
@@ -31,7 +25,6 @@ final class ComposerModel {
 
     init(conversation: Conversation) {
         self.conversation = conversation
-        attachments = ComposerAttachmentStore.shared.attachments(for: conversation.session.id)
     }
 
     /// Where the draft is kept per session, across switching and relaunching.
@@ -51,7 +44,7 @@ final class ComposerModel {
             : "Reply to \(conversation.agent.shortName)"
     }
     var canSend: Bool {
-        receivingImages == 0 && !attachments.uploading && (!isEmpty || !attachments.uploadedPaths.isEmpty || suggestion != nil)
+        !attachments.uploading && (!isEmpty || !attachments.uploadedPaths.isEmpty || suggestion != nil)
     }
     var showsStop: Bool { isEmpty && attachments.isEmpty && conversation.working }
 
@@ -68,6 +61,10 @@ final class ComposerModel {
 
     func workingChanged() {
         if conversation.working { heldSuggestion = nil }
+    }
+
+    func promptChanged() {
+        if sendError == AgentSendError.promptOpen.message { sendError = nil }
     }
 
     func restoreDraft() {
@@ -92,7 +89,6 @@ final class ComposerModel {
         switch material.kind {
         case .quote(let text):
             draft = ComposerDraft.quoting(text, into: draft)
-            focusYields = false
             focused = true
         case .image(let data, let ext, let marksUp):
             let image = PastedImage(data: data, ext: ext, preview: PlatformImage(data: data))
@@ -118,7 +114,6 @@ final class ComposerModel {
 
     func complete(_ command: SlashCommand) {
         draft = "/\(command.name) "
-        focusYields = false
         focused = true
     }
 
@@ -160,7 +155,6 @@ final class ComposerModel {
             return
         }
         add(image)
-        focusYields = false
         focused = true
     }
 
@@ -175,7 +169,7 @@ final class ComposerModel {
     // MARK: - Sending
 
     func interrupt() {
-        hapticTrigger += 1
+        Haptics.stop()
         Task { await conversation.interrupt() }
     }
 
@@ -191,7 +185,9 @@ final class ComposerModel {
             Task {
                 switch await personalData.check(draft, current: { [weak self] in self?.draft ?? "" }) {
                 case .send: sendNow()
-                case .hold: nudge += 1
+                case .hold:
+                    nudge += 1
+                    Haptics.warning()
                 case nil: break
                 }
             }
@@ -205,7 +201,7 @@ final class ComposerModel {
         let typed = isEmpty && attachments.uploadedPaths.isEmpty ? (suggestion ?? draft) : draft
         let sent = attachments.takeUploaded()
         let text = ComposerDraft.message(typed, paths: sent.compactMap(\.path))
-        hapticTrigger += 1
+        Haptics.confirm()
         heldSuggestion = nil
         personalData.reset()
         draft = ""
@@ -220,7 +216,7 @@ final class ComposerModel {
             } catch {
                 draft = ComposerDraft.restoring(typed, into: draft)
                 attachments.putBack(sent)
-                sendError = "Couldn't send. Your message is back in the field."
+                sendError = (error as? AgentSendError)?.message ?? "Couldn't send. Your message is back in the field."
             }
         }
     }

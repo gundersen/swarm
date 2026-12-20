@@ -1,6 +1,6 @@
 # Swarm
 
-One workspace on Mac, iPhone, and iPad for the coding agents on your machines. Control Claude Code, Codex, and Pi agents in one place, and switch between each agent's chat and its terminal, with images and files in both. Browse and preview the files on your machines, read and edit Markdown, and follow changes with git. Share a Mac's screen to take over the desktop or check what's on it, with the clipboard shared both ways.
+One workspace on Mac, iPhone, and iPad for the coding agents on your machines. Control Antigravity, Claude Code, Codex, and Pi agents in one place, and switch between each agent's chat and its terminal, with images and files in both. Browse and preview the files on your machines, read and edit Markdown, and follow changes with git. Share a Mac's screen to take over the desktop or check what's on it, with the clipboard shared both ways.
 
 Every agent runs in a tmux session on your machines, so an agent keeps working when you close the app or switch devices. Swarm connects over SSH through Tailscale, and your machines run only tmux, your agents, and a few shell commands for Swarm.
 
@@ -31,46 +31,79 @@ Swarm runs on iOS 26 and macOS 26 or later.
 
 The screenshots come from the app's demo mode, with made-up sessions and files: run `scripts/screenshots.sh`.
 
-## One Mac
-
-The simplest setup is one Mac and your iPhone or iPad. The Mac runs the agents, and the same Mac is the machine Swarm connects to. Run the setup script, pick your Mac as the only machine, and your iPhone or iPad follows every session the Mac runs. Add more machines later by running the script again.
-
 ## Requirements
 
-### Your Mac
+The simplest setup is one Mac and your iPhone or iPad: the Mac runs your coding agents, and your phone or iPad connects to it. You can add more Macs or Linux machines during setup or later.
 
-Swarm builds on your Mac with Xcode 27 or later. Open Xcode once after you install it, so it finishes its own setup. The setup script uses [Homebrew](https://brew.sh) to install XcodeGen.
+Before you run the installer, have these ready:
 
-Sign in to a paid Apple developer account under Xcode › Settings › Accounts. Free provisioning can't use iCloud, a shared keychain, Live Activities, or push notifications.
+1. A Mac on macOS 26 or later with Xcode 27 or later from the Mac App Store. Open Xcode once to finish its first-launch setup, and sign in with a paid Apple Developer account under Xcode › Settings › Accounts. Free Apple accounts can't use iCloud sync, a shared keychain, Live Activities, or push notifications.
+2. [Tailscale](https://tailscale.com/download) installed and signed in to the same account on your Mac and your iPhone or iPad. Turn on MagicDNS in the Tailscale admin console so machines answer to short names like `my-mac`.
+3. At least one coding agent on the machine that runs your sessions: Antigravity (`agy`), Claude Code (`claude`), Codex (`codex`), or Pi (`pi`). If Antigravity isn't installed on a machine yet, Swarm can install it when you start a new session.
+4. Your iPhone or iPad (optional, iOS 26 or later) with a cable for the first install, and Developer Mode turned on under Settings › Privacy & Security › Developer Mode.
 
-Swarm signs in to your machines with your SSH key. If your Mac has no key, the setup script makes one.
+## Installation
 
-### Your network
+### 1. Run the installer on your Mac
 
-Every device and machine runs [Tailscale](https://tailscale.com/download), signed in to the same tailnet. Turn on MagicDNS in the Tailscale admin console, so a machine answers to `machine` instead of `machine.tail1234.ts.net`.
-
-### Each machine
-
-A machine is a computer that runs your agents. It can be the Mac you build on. Each machine needs SSH, tmux, and your agents.
-
-On a Mac, turn on Remote Login in System Settings › General › Sharing. Then install tmux:
+Open Terminal on your Mac and paste this command:
 
 ```sh
-brew install tmux
+bash <(curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/swarm/main/install.sh)
 ```
 
-A sleeping Mac drops off the tailnet. In System Settings › Energy, turn on "Prevent automatic sleeping when the display is off".
+If you prefer to clone the repository yourself first:
 
-On Linux, install the SSH server and tmux:
+```sh
+git clone https://github.com/Desert-Ant-Labs/swarm.git
+cd swarm
+./install.sh
+```
+
+The installer walks you through everything in order:
+
+- Checks macOS and Xcode, and installs Homebrew, XcodeGen, and tmux if any are missing.
+- Picks your Apple signing team and creates a bundle ID prefix for your team automatically.
+- Lists the machines on your Tailscale account (with this Mac preselected for a one-Mac setup).
+- Helps turn on Remote Login (SSH) on your Mac and sets up SSH keys where needed.
+- Builds and opens the Mac app (the first build downloads Swift packages and takes 2-4 minutes), adds its key to your machines, and installs Swarm on your plugged-in iPhone or iPad.
+
+### 2. Allow your iPhone or iPad
+
+1. Open Swarm on your iPhone or iPad.
+2. Within a minute, Swarm on your Mac asks to allow the new device. Click Allow.
+3. On your iPhone or iPad, tap Check Again.
+
+### Preparing your machines
+
+A sleeping Mac drops off Tailscale. On any Mac that runs your sessions, turn on "Prevent automatic sleeping when the display is off" in System Settings › Energy.
+
+On a Linux machine, install the SSH server and tmux before adding it in the installer:
 
 ```sh
 sudo apt install openssh-server tmux
 ```
 
-Install the agents you use so they're on the PATH of your login shell. In a new terminal on the machine, this prints a path for each one it finds:
+Make sure the agents you use are on the PATH of your login shell. In a new terminal on the machine, this prints a path for each agent it finds:
 
 ```sh
-command -v claude codex pi
+command -v agy claude codex pi
+```
+
+### Updating or changing settings
+
+To add a machine, add an iPhone or iPad, or change any setting, run the installer again in your `swarm` folder:
+
+```sh
+./install.sh
+```
+
+To install a newer build after pulling updates:
+
+```sh
+git pull
+scripts/install.sh mac
+scripts/install.sh device
 ```
 
 ### Optional
@@ -78,38 +111,6 @@ command -v claude codex pi
 To open a session's folder in an editor, install VS Code, Cursor, or Zed, and pick the editor in Settings. To open a folder on another machine, VS Code and Cursor need the Remote - SSH extension.
 
 To use your own monospaced font, set `SWARM_FONT` in `.env` to the font's folder. Git ignores the copy in the app. Without a font, Swarm uses SF Mono.
-
-## Installation
-
-### 1. Run the setup script
-
-On your Mac, clone the repo and run the setup script:
-
-```sh
-git clone https://github.com/Desert-Ant-Labs/swarm.git
-cd swarm
-scripts/configure.sh
-```
-
-The script asks for your signing team, your machines, your SSH user, and a connected iPhone or iPad. It sets up each machine, and offers to add your SSH key where a machine refuses it. Then it installs the Mac app, adds the Mac's key to each machine, and installs Swarm on the iPhone or iPad.
-
-### 2. Allow the iPhone or iPad
-
-Open Swarm on the iPhone or iPad. Within a minute, Swarm on your Mac asks to allow the new device. Click Allow, then tap Check Again on the iPhone or iPad.
-
-### Later
-
-To change a setting, run the setup script again in the `swarm` folder:
-
-```sh
-scripts/configure.sh
-```
-
-To install a new build on the iPhone or iPad, connect it with a cable, unlock it, and run:
-
-```sh
-scripts/install.sh device
-```
 
 ## Sessions and agents
 
@@ -126,7 +127,7 @@ Each session is a tmux session on one of your machines. Start one in the app, or
 
 ### Chat
 
-- A session running Claude Code, Codex, or Pi shows as a chat.
+- A session running Antigravity, Claude Code, Codex, or Pi shows as a chat.
 - Send messages and images, and queue messages while the agent works.
 - Claude Code's suggested reply shows in the empty field. Send it as it is, or press Tab or Space, or swipe right on iPhone and iPad, to edit it first.
 - On iPhone and iPad, pull down at the top of a chat to load earlier messages.
@@ -143,7 +144,7 @@ Each session is a tmux session on one of your machines. Start one in the app, or
 
 ### Agent commands
 
-Swarm puts a `swarm` command on each machine, and a skill that teaches agents to use it: in `~/.claude/skills/swarm` for Claude Code and in `~/.agents/skills/swarm` for Codex and Pi. Swarm installs both again each time it launches, so they stay current. Agents use the command when you ask, in your own words, such as "start a session for the tests", "open the report in Files", or "what is the agent on studio doing?".
+Swarm puts a `swarm` command on each machine, and a skill that teaches agents to use it: in `~/.claude/skills/swarm` for Claude Code and in `~/.agents/skills/swarm` for Antigravity, Codex, and Pi. Swarm installs both again each time it launches, so they stay current. Agents use the command when you ask, in your own words, such as "start a session for the tests", "open the report in Files", or "what is the agent on studio doing?".
 
 | Command | What it does |
 | --- | --- |
@@ -276,11 +277,11 @@ To preview 3MF files, install `unzip` on the machine. To preview `.scad` files, 
 
 ## Push notifications
 
-Your machines push to your iPhone or iPad when Claude Code needs you, while Swarm is closed, and when an agent finishes if you want that too. Each machine sends its own pushes with your APNs key, so no server sits in between. Pushes work with Claude Code; Codex and Pi don't have the hooks yet.
+Your machines push to your iPhone or iPad when Claude Code needs you, while Swarm is closed, and when an agent finishes if you want that too. Each machine sends its own pushes with your APNs key, so no server sits in between. Pushes work with Claude Code; Antigravity, Codex, and Pi don't have the hooks yet.
 
 While the Live Activity shows, your machines also wake Swarm in the background so it shows the newest message. The wake is a silent push with nothing about your sessions in it: Swarm reads them itself. The machine with the key sends at most one every 5 minutes per phone.
 
-Before you start, Swarm runs on your iPhone or iPad and shows your sessions. If it doesn't yet, follow [Installation](#installation) first. Apple sends pushes only to apps signed by a paid developer account, the one from [Requirements](#your-mac).
+Before you start, Swarm runs on your iPhone or iPad and shows your sessions. If it doesn't yet, follow [Installation](#installation) first. Apple sends pushes only to apps signed by a paid developer account, the one from [Requirements](#requirements).
 
 You set this up once. Each step says where to run it.
 
@@ -298,7 +299,7 @@ Your Team ID is the 10 characters under [Membership details](https://developer.a
 
 ### 3. Put the key on one machine
 
-With [one Mac](#one-mac), that's your Mac. If you downloaded the key on another Mac, copy it to that machine's Downloads first:
+With one Mac, that's your Mac. If you downloaded the key on another Mac, copy it to that machine's Downloads first:
 
 ```sh
 scp ~/Downloads/AuthKey_ABC123DEFG.p8 machine:Downloads/
@@ -469,13 +470,17 @@ If Claude Code's settings lack the hooks, add them from the `swarm` folder on yo
 scripts/install-host.sh you@machine
 ```
 
-### Unavailable device
+### No Apple Development certificate
 
-Unlock the device, trust this Mac, turn on Developer Mode, and open Xcode › Window › Devices and Simulators once.
+Open Xcode › Settings › Accounts, select your Apple Account, click Manage Certificates, then click `+` and pick Apple Development. Run `./install.sh` again.
+
+### Unavailable device or Developer Mode
+
+Connect the iPhone or iPad with a cable, unlock it, and tap Trust. Turn on Developer Mode under Settings › Privacy & Security › Developer Mode (the device restarts once). If Xcode still doesn't see the device, open Xcode › Window › Devices and Simulators once, wait for preparation to finish, and run `scripts/install.sh device`.
 
 ### Signing errors
 
-Run `scripts/configure.sh` and pick your team. For a team other than Desert Ant Labs, set your own `SWARM_BUNDLE_PREFIX` in `.env`, so the bundle IDs and the iCloud container belong to your team.
+Run `./install.sh` and pick your team. The installer sets a unique `SWARM_BUNDLE_PREFIX` for your team automatically so the bundle IDs and iCloud container belong to your account. If you edited `.env` by hand, make sure `SWARM_BUNDLE_PREFIX` is set to your own reverse-domain prefix and run `scripts/setup.sh`.
 
 ## Setup without the setup script
 

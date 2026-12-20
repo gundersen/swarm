@@ -26,6 +26,30 @@ enum Pasteboard {
         }
     }
 
+    /// Puts both semantic HTML (`public.html`) and plain text (`public.utf8-plain-text`) on the
+    /// pasteboard so formatted apps (Slack, Docs, Notes, Mail) paste rich text while plain-text
+    /// targets (terminals, code editors, Shift-Cmd-V) paste clean text.
+    static func setRichText(html: String, plainText: String) {
+        #if os(iOS)
+        UIPasteboard.general.setItems([[
+            UTType.html.identifier: Data(html.utf8),
+            UTType.utf8PlainText.identifier: plainText,
+        ]])
+        #else
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        let item = NSPasteboardItem()
+        item.setString(html, forType: .html)
+        item.setString(plainText, forType: .string)
+        pb.writeObjects([item])
+        #endif
+    }
+
+    /// Converts Markdown to rich text (`public.html`) alongside its plain-text rendering.
+    static func setMarkdownRichText(_ markdown: String) {
+        setRichText(html: RichTextCopy.htmlDocument(from: markdown), plainText: MessageCopy.plainText(markdown))
+    }
+
     /// Puts image bytes on the pasteboard with their type.
     static func setImage(_ data: Data, ext: String) {
         let type = UTType(filenameExtension: ext) ?? .png

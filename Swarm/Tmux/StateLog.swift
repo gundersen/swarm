@@ -95,8 +95,9 @@ final class StateLog {
         self.marks = marks
     }
 
-    /// The host that keeps the list order: the first configured host, the same on every device.
+    /// The host that keeps the list order when only one is needed: the first configured host.
     static var layoutHost: String? { Host.defaults.first?.name }
+    var resolvedLayoutHost: String? { Self.layoutHost ?? hosts.hosts.first?.name }
 
     // MARK: - Lines
 
@@ -236,7 +237,7 @@ final class StateLog {
     /// dated 1, so any later change wins; a log over `foldAfter` lines is rewritten folded.
     func merge(_ remote: SharedState, host: String, live: Set<String> = []) {
         marks.adopt(remote.sessions)
-        let isLayoutHost = host == Self.layoutHost
+        let isLayoutHost = host == resolvedLayoutHost
         if isLayoutHost, let open = remote.open { marks.adoptOpen(open) }
         if let order = remote.order, marks.adoptOrder(order, live: live) { arrange() }
         if offered.insert(host).inserted {
@@ -245,9 +246,9 @@ final class StateLog {
         }
         guard remote.lines > Self.foldAfter else { return }
         var lines = marks.sessions.filter { $0.key.hasPrefix(host + "/") }.flatMap { Self.lines($0.key, $0.value) }
-        if isLayoutHost {
-            if marks.orderAt > 0 { lines.append(Self.orderLine(marks.order, placed: marks.placed, at: marks.orderAt)) }
-            if let open = marks.openSession, marks.open.isSet { lines.append(Self.openLine(open, at: marks.open.at)) }
+        if marks.orderAt > 0 { lines.append(Self.orderLine(marks.order, placed: marks.placed, at: marks.orderAt)) }
+        if isLayoutHost, let open = marks.openSession, marks.open.isSet {
+            lines.append(Self.openLine(open, at: marks.open.at))
         }
         // Only when folding at least halves it: marks that are never dropped could otherwise
         // fold to more than `foldAfter` lines and rewrite the log on every scan.
@@ -260,24 +261,46 @@ final class StateLog {
     private var outbox: [String: [String]] = [:]
     private var flushing: Task<Void, Never>?
 
+    /// Queues a line for every configured host, so sidebar order syncs through any shared host
+    /// even when one machine is offline or devices have different host lists.
+    func shareAll(_ line: String) {
+        let targets = hosts.hosts.map(\.name)
+        if targets.isEmpty, let home = Self.layoutHost {
+            share(home, line)
+            return
+        }
+        for name in targets { share(name, line) }
+    }
+
     /// Queues a line for a host; a failed write goes back to the front of the queue and is
     /// sent with the next line queued.
     func share(_ host: String, _ line: String) {
         outbox[host, default: []].append(line)
         guard flushing == nil else { return }
         flushing = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            guard let self else { return }
-            let batch = outbox
-            outbox = [:]
-            flushing = nil
-            for (name, lines) in batch {
-                guard let host = hosts.host(named: name) else { continue }
-                do {
-                    try await pool.run(Self.append(lines), on: host)
-                } catch {
-                    outbox[name, default: []].insert(contentsOf: lines, at: 0)
-                }
+            try? await Task.sleep(for: .milliseconds(400))
+            await self?.flushOutbox()
+        }
+    }
+
+    /// Sends any queued state log lines right away, for app backgrounding.
+    func flushNow() {
+        guard !outbox.isEmpty else { return }
+        flushing?.cancel()
+        flushing = nil
+        Task { [weak self] in await self?.flushOutbox() }
+    }
+
+    private func flushOutbox() async {
+        let batch = outbox
+        outbox = [:]
+        flushing = nil
+        for (name, lines) in batch {
+            guard let host = hosts.host(named: name) else { continue }
+            do {
+                try await pool.run(Self.append(lines), on: host)
+            } catch {
+                outbox[name, default: []].insert(contentsOf: lines, at: 0)
             }
         }
     }

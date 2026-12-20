@@ -7,11 +7,14 @@ import UniformTypeIdentifiers
 struct HTMLPreview: View {
     let html: String
     let path: String
+    var version = 0
     @State private var page: WebPage
+    @State private var loadedVersion: Int?
 
-    init(html: String, path: String, host: Host) {
+    init(html: String, path: String, host: Host, version: Int = 0) {
         self.html = html
         self.path = path
+        self.version = version
         var config = WebPage.Configuration()
         config.urlSchemeHandlers[URLScheme("swarm-file")!] = RemoteFileScheme(host: host)
         _page = State(initialValue: WebPage(configuration: config))
@@ -19,10 +22,11 @@ struct HTMLPreview: View {
 
     var body: some View {
         WebView(page)
-            .task(id: html) {
-                // Typing reloads the page; a pause first keeps it from reloading on every key.
-                if page.url != nil { try? await Task.sleep(for: .milliseconds(400)) }
+            .task(id: "\(version)\n\(html)") {
+                // Typing reloads after a pause; an explicit reload (version bump) reloads at once.
+                if page.url != nil && loadedVersion == version { try? await Task.sleep(for: .milliseconds(400)) }
                 guard !Task.isCancelled else { return }
+                loadedVersion = version
                 page.load(html: html, baseURL: RemoteFileScheme.url(for: (path as NSString).deletingLastPathComponent + "/"))
             }
     }

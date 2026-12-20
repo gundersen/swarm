@@ -13,6 +13,8 @@ protocol TranscriptSource: Sendable {
 
     /// Sent as a typed command rather than pasted as a message.
     func isCommand(_ text: String) -> Bool
+    /// Whether this slash command resets or starts a fresh conversation (such as `/clear` or `/new`).
+    func startsNewConversation(_ command: String) -> Bool
     /// The key for a new line in the input box, so messages can be typed instead of
     /// pasted. Nil pastes them, so newlines don't each submit.
     var newlineKey: String? { get }
@@ -24,6 +26,8 @@ protocol TranscriptSource: Sendable {
     func effortCommand(_ level: String) -> String?
     /// Models and effort levels to offer, by the names the commands take.
     var models: [(name: String, title: String)] { get }
+    /// Dynamic host-filtered models when availability depends on the machine; nil falls back to `models`.
+    func availableModels(on host: Host) async -> [(name: String, title: String)]?
     var effortLevels: [String] { get }
     /// For agents that cycle instead of taking a name: the key for the next effort
     /// level, and the key for the next model.
@@ -52,10 +56,15 @@ protocol TranscriptSource: Sendable {
     func backgroundTasks(in path: String, on host: Host) async -> [(id: String, update: BackgroundTask.Update)]
     func account(on host: Host) async -> AgentAccount?
     func commands(project: String, on host: Host) async -> [SlashCommand]
+    /// A script that has the terminal open another of the agent's conversations by its title,
+    /// exiting non-zero without sending anything risky when the screen isn't as expected; nil
+    /// when the agent can't switch conversations.
+    func openConversationScript(titled title: String, in tmux: TmuxCommand) -> String?
 }
 
 extension TranscriptSource {
     func newerScript(than path: String, since: Date) -> String? { nil }
+    func openConversationScript(titled title: String, in tmux: TmuxCommand) -> String? { nil }
     /// A slash command: `/name`, maybe with arguments. A message that starts with a path, such as
     /// a photo's, isn't one: its first word has more slashes.
     func isCommand(_ text: String) -> Bool {
@@ -63,12 +72,18 @@ extension TranscriptSource {
         let name = text.dropFirst().prefix { !$0.isWhitespace }
         return !name.isEmpty && !name.contains("/")
     }
+    func startsNewConversation(_ command: String) -> Bool {
+        guard isCommand(command) else { return false }
+        let name = command.dropFirst().prefix { !$0.isWhitespace }.lowercased()
+        return name == "clear" || name == "new"
+    }
     var newlineKey: String? { nil }
     var interruptKey: String { "Escape" }
     var modeKey: String? { nil }
     func modelCommand(_ model: String) -> String? { nil }
     func effortCommand(_ level: String) -> String? { nil }
     var models: [(name: String, title: String)] { [] }
+    func availableModels(on host: Host) async -> [(name: String, title: String)]? { nil }
     var effortLevels: [String] { [] }
     var effortCycleKey: String? { nil }
     var nextModelKey: String? { nil }
@@ -101,6 +116,7 @@ protocol TranscriptBuilder: AnyObject {
     /// match, so its path is what settles the pending copy.
     func imageSource(_ path: String)
     func assistant(_ text: String, id: String)
+    func thinking(_ text: String, id: String)
     func tool(_ call: ToolCall, id: String)
     func toolResult(of toolID: String, text: String, isError: Bool)
     func toolImages(of toolID: String, _ images: [Data])
@@ -113,6 +129,9 @@ protocol TranscriptBuilder: AnyObject {
     func workingDirectory(_ path: String)
     /// News of a background task: started, its details, or finished.
     func backgroundTask(_ id: String, _ update: BackgroundTask.Update)
+    /// Every task the agent still holds, as it lists them all at `at`: one running before then
+    /// and missing from the list has ended.
+    func taskList(_ ids: Set<String>, at: Date?)
     /// The model, effort and permissions the transcript records, for agents whose screen doesn't show them.
     func settings(model: String?, effort: String?, permissions: String?)
 }
@@ -122,6 +141,7 @@ extension TranscriptBuilder {
     func toolImages(of toolID: String, _ images: [Data]) {}
     func workingDirectory(_ path: String) {}
     func backgroundTask(_ id: String, _ update: BackgroundTask.Update) {}
+    func taskList(_ ids: Set<String>, at: Date?) {}
     func settings(model: String?, effort: String?, permissions: String?) {}
 }
 
@@ -132,6 +152,7 @@ enum TranscriptEvent: Equatable, Sendable {
     case user(String, images: [Data], id: String)
     case imageSource(String)
     case assistant(String, id: String)
+    case thinking(String, id: String)
     case tool(ToolCall, id: String)
     case toolResult(String, text: String, isError: Bool)
     case toolImages(String, [Data])
@@ -142,6 +163,7 @@ enum TranscriptEvent: Equatable, Sendable {
     case plan([Todo])
     case workingDirectory(String)
     case backgroundTask(String, BackgroundTask.Update)
+    case taskList(Set<String>, at: Date?)
     case settings(model: String?, effort: String?, permissions: String?)
 }
 
@@ -162,6 +184,7 @@ final class TranscriptRecorder: TranscriptBuilder {
     func user(_ text: String, images: [Data], id: String) { events.append(.user(text, images: images, id: id)) }
     func imageSource(_ path: String) { events.append(.imageSource(path)) }
     func assistant(_ text: String, id: String) { events.append(.assistant(text, id: id)) }
+    func thinking(_ text: String, id: String) { events.append(.thinking(text, id: id)) }
     func tool(_ call: ToolCall, id: String) { events.append(.tool(call, id: id)) }
     func toolResult(of toolID: String, text: String, isError: Bool) { events.append(.toolResult(toolID, text: text, isError: isError)) }
     func toolImages(of toolID: String, _ images: [Data]) { events.append(.toolImages(toolID, images)) }
@@ -172,6 +195,7 @@ final class TranscriptRecorder: TranscriptBuilder {
     func plan(_ todos: [Todo]) { events.append(.plan(todos)) }
     func workingDirectory(_ path: String) { events.append(.workingDirectory(path)) }
     func backgroundTask(_ id: String, _ update: BackgroundTask.Update) { events.append(.backgroundTask(id, update)) }
+    func taskList(_ ids: Set<String>, at: Date?) { events.append(.taskList(ids, at: at)) }
     func settings(model: String?, effort: String?, permissions: String?) {
         events.append(.settings(model: model, effort: effort, permissions: permissions))
     }

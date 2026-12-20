@@ -13,7 +13,9 @@ struct WorkspaceView: View {
     #if os(iOS)
     /// The toolbar is the Duo's vertical rail, detected as a trailing inset much larger than the leading one.
     @State private var onRail = false
-    @State private var width: CGFloat = 1000
+    /// Narrow column beside the sidebar, where Files and Screen fold into the ••• menu.
+    @State private var isNarrow = false
+    @AppStorage(DefaultsKey.swipeBetweenSessions) private var swipeBetweenSessions = false
     #endif
     @Environment(\.listFillsWindow) private var listFillsWindow
     @Environment(\.isRegularWidth) private var isRegularWidth
@@ -31,7 +33,7 @@ struct WorkspaceView: View {
     /// column beside the sidebar), so Files and Screen move into the ••• menu.
     private var isToolbarCrowded: Bool {
         #if os(iOS)
-        onRail ? keyboardUp : (!listFillsWindow && width < 520)
+        onRail ? keyboardUp : (!listFillsWindow && isNarrow)
         #else
         false
         #endif
@@ -53,7 +55,15 @@ struct WorkspaceView: View {
     }
     private var transcriptBlocked: Bool { conversation?.blocked == true }
     private var mode: Mode { model.mode(for: id) }
-    private var background: Color { mode == .terminal ? Theme.terminal : Theme.canvas }
+    private var terminalAppearance: TerminalAppearance { model.prefs.effectiveTerminalAppearance(for: id) }
+    private var terminalBackground: Color {
+        switch terminalAppearance {
+        case .matchApp: Theme.terminal
+        case .dark: Color(Theme.terminalDark.background)
+        case .light: Color(Theme.terminalLight.background)
+        }
+    }
+    private var background: Color { mode == .terminal ? terminalBackground : Theme.canvas }
 
     var body: some View {
         Group {
@@ -87,23 +97,24 @@ struct WorkspaceView: View {
                     .transition(.opacity)
             } else {
                 terminalView(terminal)
+                    .id(ObjectIdentifier(terminal))
                     .onAppear { terminal.start() }
                     .onDisappear { terminal.didLeaveScreen() }
-                    .transition(.opacity)
             }
         }
-            .animation(reduceMotion ? nil : Motion.gentle, value: model.files.topDocuments[id]?.id)
         #if os(iOS)
-        .gesture(SessionSwipe(direction: .left) { step(terminal, 1) })
-        .gesture(SessionSwipe(direction: .right) { step(terminal, -1) })
+        .gesture(SessionSwipe(direction: .left, isEnabled: swipeBetweenSessions) { step(terminal, 1) })
+        .gesture(SessionSwipe(direction: .right, isEnabled: swipeBetweenSessions) { step(terminal, -1) })
         #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         #if os(iOS)
-        .toolbarBackground(Theme.terminal, for: .navigationBar)
-        .toolbarBackgroundVisibility(mode == .terminal ? .visible : .hidden, for: .navigationBar)
+        // Not on the Duo's rail: styled there, the bar lost the sidebar button in terminal mode.
+        .toolbarBackground(terminalBackground, for: .navigationBar)
+        .toolbarBackgroundVisibility(mode == .terminal && !onRail ? .visible : .hidden, for: .navigationBar)
+        .toolbarColorScheme(mode == .terminal && !onRail ? terminalAppearance.colorScheme : nil, for: .navigationBar)
         #endif
         .toolbar {
             // On the Duo with files or pins open, the panel stands at the rail and carries these.
@@ -117,7 +128,7 @@ struct WorkspaceView: View {
         .background { ScreenShortcut(id: id, host: terminal.host) }
         #if os(iOS)
         .onGeometryChange(for: Bool.self) { $0.safeAreaInsets.trailing - $0.safeAreaInsets.leading > 40 } action: { onRail = $0 }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 520 } action: { isNarrow = $0 }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in chrome.keyboardUp = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in chrome.keyboardUp = false }
         #endif
@@ -127,7 +138,7 @@ struct WorkspaceView: View {
     }
 
     private func terminalView(_ terminal: TerminalSession) -> some View {
-        TerminalHostView(terminal: terminal)
+        TerminalHostView(terminal: terminal, appearance: terminalAppearance)
             .scrollEdgeEffectHidden(true, for: .all)
             .ignoresSafeArea(.container, edges: .bottom)
             .overlay { statusOverlay(terminal) }
@@ -139,6 +150,7 @@ struct WorkspaceView: View {
                 }
             }
             .animation(Motion.gentle, value: terminal.justCopied)
+            .modifier(OptionalColorScheme(scheme: terminalAppearance.colorScheme))
     }
 
     @ViewBuilder private func statusOverlay(_ terminal: TerminalSession) -> some View {
@@ -160,8 +172,8 @@ struct WorkspaceView: View {
     #if os(iOS)
     private func step(_ terminal: TerminalSession, _ offset: Int) {
         _ = terminal.view.resignFirstResponder()
-        UISelectionFeedbackGenerator().selectionChanged()
-        withAnimation(Motion.gentle) { model.selectSession(offset: offset) }
+        Haptics.selection()
+        model.selectSession(offset: offset)
     }
     #endif
 }

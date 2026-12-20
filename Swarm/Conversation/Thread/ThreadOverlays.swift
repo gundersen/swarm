@@ -46,7 +46,10 @@ struct ScrollToBottomButton: View {
     var body: some View {
         Group {
             if !scroll.atBottom && !conversation.items.isEmpty {
-                Button(action: scroll.scrollToBottom) {
+                Button {
+                    Haptics.tap()
+                    scroll.scrollToBottom()
+                } label: {
                     Image(systemName: "arrow.down")
                         .font(ChatStyle.font(17, weight: .semibold))
                         .foregroundStyle(.primary)

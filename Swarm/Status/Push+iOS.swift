@@ -144,4 +144,51 @@ final class PushDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         MainActor.assumeIsolated { Push.shared.failed(error) }
     }
+
+    func application(_ application: UIApplication,
+                     configurationForConnecting connectingSceneSession: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        config.delegateClass = QuickActionSceneDelegate.self
+        return config
+    }
+}
+
+/// Home Screen quick actions (long-press on the Swarm app icon).
+enum QuickAction {
+    static let newWindow = "com.desertant.swarm.new-window"
+    /// Set on cold launch into a non-main scene (such as a restored file window) so it opens a main window.
+    @MainActor static var pendingNewWindow = false
+    /// Wired from SwiftUI's `openWindow` to spawn a fresh `MainWindow` scene.
+    @MainActor static var openNewWindow: (@MainActor () -> Void)?
+
+    @MainActor static func triggerNewWindow() {
+        if let openNewWindow {
+            pendingNewWindow = false
+            openNewWindow()
+        } else {
+            pendingNewWindow = true
+            UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil)
+        }
+    }
+}
+
+/// Receives Home Screen quick actions in multi-scene mode.
+final class QuickActionSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        guard connectionOptions.shortcutItem?.type == QuickAction.newWindow else { return }
+        QuickAction.pendingNewWindow = true
+    }
+
+    func windowScene(_ windowScene: UIWindowScene,
+                     performActionFor shortcutItem: UIApplicationShortcutItem,
+                     completionHandler: @escaping (Bool) -> Void) {
+        guard shortcutItem.type == QuickAction.newWindow else {
+            completionHandler(false)
+            return
+        }
+        QuickAction.triggerNewWindow()
+        completionHandler(true)
+    }
 }

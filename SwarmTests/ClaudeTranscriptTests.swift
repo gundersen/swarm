@@ -101,4 +101,29 @@ struct ClaudeTranscriptTests {
             #"{"type":"user","uuid":"u10","isMeta":true,"message":{"role":"user","content":"Another Claude session sent a message:\n\#(body)"}}"#)
         #expect(found == [.report("Both runs started.\n- CPU: 60x", from: "gpu-71", id: "q2-message-0")])
     }
+
+    @Test func taskListAfterCompactionNamesEveryTaskClaudeHolds() {
+        let found = events(
+            #"{"type":"system","subtype":"compact_boundary","timestamp":"2026-01-02T10:00:00.000Z"}"#,
+            #"{"type":"attachment","timestamp":"2026-01-02T10:00:00.000Z","attachment":{"type":"date"}}"#,
+            #"{"type":"user","uuid":"u1","timestamp":"2026-01-02T09:59:00.000Z","message":{"role":"user","content":"<summary>"}}"#,
+            #"{"type":"attachment","timestamp":"2026-01-02T10:00:00.000Z","attachment":{"type":"task_status","taskId":"a1","taskType":"local_agent","status":"running","description":"Review"}}"#,
+            #"{"type":"attachment","timestamp":"2026-01-02T10:00:00.000Z","attachment":{"type":"task_status","taskId":"b2","taskType":"local_bash","status":"completed","description":"Build"}}"#,
+            #"{"type":"attachment","timestamp":"2026-01-02T10:00:00.000Z","attachment":{"type":"model"}}"#)
+        let lists = found.compactMap { event -> (Set<String>, Date?)? in
+            if case .taskList(let ids, let at) = event { (ids, at) } else { nil }
+        }
+        #expect(lists.count == 1)
+        #expect(lists.first?.0 == ["a1", "b2"])
+        #expect(lists.first?.1 == HostScan.isoDate("2026-01-02T10:00:00.000Z"))
+    }
+
+    @Test func noTaskListWhenClaudeGoesOnWithoutOne() {
+        let found = events(
+            #"{"type":"system","subtype":"compact_boundary","timestamp":"2026-01-02T10:00:00.000Z"}"#,
+            #"{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}}"#,
+            #"{"type":"attachment","timestamp":"2026-01-02T11:00:00.000Z","attachment":{"type":"task_status","taskId":"a1","taskType":"local_agent","status":"running"}}"#,
+            #"{"type":"attachment","timestamp":"2026-01-02T11:00:00.000Z","attachment":{"type":"model"}}"#)
+        #expect(!found.contains { if case .taskList = $0 { true } else { false } })
+    }
 }

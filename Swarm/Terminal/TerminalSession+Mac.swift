@@ -11,7 +11,11 @@ extension TerminalSession {
     }
 
     var isDark: Bool {
-        view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        switch appearanceOverride {
+        case .dark: true
+        case .light: false
+        case .matchApp: view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
     }
 
     func prepareForColors(_ p: Theme.TerminalPalette) {

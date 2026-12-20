@@ -113,6 +113,9 @@ struct RowInteraction: ViewModifier {
     let id: String
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
+    #if os(iOS)
+    @Environment(\.dismissOverlaySidebar) private var dismissOverlaySidebar
+    #endif
 
     func body(content: Content) -> some View {
         #if os(macOS)
@@ -125,12 +128,18 @@ struct RowInteraction: ViewModifier {
         Button {
             window.selectedID = id
             withAnimation(Motion.gentle) { window.isSessionDrawerOpen = false }
+            dismissOverlaySidebar?()
         } label: {
             content
         }
         .buttonStyle(RowPressStyle())
         #endif
     }
+}
+
+extension EnvironmentValues {
+    /// Dismisses a floating temporary sidebar overlay after selecting a row (including the current one).
+    @Entry var dismissOverlaySidebar: (() -> Void)? = nil
 }
 
 extension View {
@@ -175,18 +184,52 @@ extension View {
     }
 }
 
-/// How long ago, as "now", "5m", "2h" or "3d", kept current.
+/// Whether the sidebar is on screen: off-screen rows pause their animations and age ticks.
+extension EnvironmentValues {
+    @Entry var sidebarVisible = true
+}
+
+/// One 30-second clock shared by every `AgeText` in the sidebar, replacing per-row timers.
+@MainActor @Observable
+final class SidebarClock {
+    static let shared = SidebarClock()
+    private(set) var now = Date.now
+    @ObservationIgnored private var readers = 0
+    @ObservationIgnored private var timer: Task<Void, Never>?
+
+    func retain() {
+        readers += 1
+        guard timer == nil else { return }
+        if Date.now.timeIntervalSince(now) >= 30 { now = .now }
+        timer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, let self else { return }
+                self.now = .now
+            }
+        }
+    }
+
+    func release() {
+        readers = max(0, readers - 1)
+        if readers == 0 {
+            timer?.cancel()
+            timer = nil
+        }
+    }
+}
+
+/// How long ago, as "now", "5m", "2h" or "3d", kept current by `SidebarClock`.
 struct AgeText: View {
     let date: Date
+    private var clock: SidebarClock { SidebarClock.shared }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 20)) { ctx in
-            Text(SessionRow.age(date, now: ctx.date))
-                .font(.subheadline)
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
-                .fixedSize()
-        }
+        Text(SessionRow.age(date, now: clock.now))
+            .font(.subheadline)
+            .foregroundStyle(.tertiary)
+            .monospacedDigit()
+            .fixedSize()
     }
 }
 

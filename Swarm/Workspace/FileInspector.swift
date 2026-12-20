@@ -6,7 +6,8 @@ struct FileInspector: View {
     let id: String
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    @Environment(\.canOpenMultipleWindows) private var canOpenMultipleWindows
+    @Environment(\.isRegularWidth) private var isRegularWidth
     #if os(iOS)
     @State private var fullScreen: RemoteDocument?
     #endif
@@ -114,11 +115,11 @@ struct FileInspector: View {
     }
 
     private var host: Host? {
-        model.session(id: id).flatMap { model.hosts.host(named: $0.host) }
+        model.hosts.host(named: TmuxSession.host(ofID: id))
     }
 
     private func browser(_ path: String, start: String, host: Host, isRoot: Bool) -> some View {
-        FileBrowser(host: host, sessionID: id, path: path, startPath: start,
+        FileBrowser(host: host, sessionID: id, path: path, startPath: start, isRoot: isRoot,
                     onOpenFolder: { p in withAnimation(Motion.gentle) { model.files.folderStacks[id, default: []].append(p) } },
                     onUp: { parent in withAnimation(Motion.gentle) { up(to: parent, start: start) } },
                     onOpen: { model.files.open(file: $0, for: id, host: host) },
@@ -137,6 +138,11 @@ struct FileInspector: View {
             .environment(\.panelBack, !isRoot || model.files.browserRoots[id] != nil ? back : nil)
             #endif
             .environment(\.replacePanelFile, { path in swap(to: path) })
+            .environment(\.openParentFolder, ParentFolderAction(
+                path: FilePanels.parentFolder(of: doc.path),
+                isBack: model.files.backLeadsToParent(of: doc.path, for: id),
+                open: { model.files.openParentFolder(of: doc.path, for: id) }
+            ))
             .environment(\.fileWindowActions, windowActions(doc))
     }
 
@@ -149,9 +155,26 @@ struct FileInspector: View {
         #else
         return FileWindowActions(
             fullScreen: { fullScreen = doc },
-            newWindow: supportsMultipleWindows ? { openWindow(id: FileWindowTarget.windowID, value: target) } : nil)
+            newWindow: canOpenMultipleWindows ? { openFileInNewWindow(target) } : nil)
         #endif
     }
+
+    #if os(iOS)
+    /// Opens the file in a new scene using the root window's `openWindow` action so it works even
+    /// when `FileInspector` is presented inside a compact sheet (such as folded Duo or Split View).
+    private func openFileInNewWindow(_ target: FileWindowTarget) {
+        let open = model.openFileWindowAction ?? { [openWindow] t in openWindow(id: FileWindowTarget.windowID, value: t) }
+        if !isRegularWidth {
+            model.files.closeFilesPanel(for: id)
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                open(target)
+            }
+        } else {
+            open(target)
+        }
+    }
+    #endif
 
     /// Replaces the top file, so stepping through a folder doesn't stack up pages.
     private func swap(to path: String) {

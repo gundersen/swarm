@@ -48,7 +48,7 @@ extension TmuxSession {
         s.tail = []
         s.screenDigest = nil
         s.activity = created
-        s.screen = AgentScreen(working: screen.working, headline: screen.headline, prompt: screen.prompt, signIn: screen.signIn)
+        s.screen = AgentScreen(working: screen.working, headline: screen.headline, prompt: screen.prompt, signIn: screen.signIn, notice: screen.notice)
         return s
     }
 }
@@ -85,7 +85,7 @@ extension Sidebar {
                 session: s.listed, unread: m.isUnread(s), stale: isStale(s), hidden: m.hidden.value,
                 tag: m.tag.value, icon: m.icon.value, group: m.group.value, lastActive: m.lastActive(s),
                 machineSymbol: machineSymbol(s.host))
-            out.animationKey.append("\(s.id)|\(s.state.rawValue)|\(out.rows[s.id]?.unread == true)|\(s.title ?? "")")
+            out.animationKey.append("\(s.id)|\(s.state.rawValue)|\(out.rows[s.id]?.unread == true)|\(s.screen.notice != nil)|\(s.title ?? "")")
             if s.state == .needsYou && !m.hidden.value { out.waiting.append(s.id) }
             // A group's header goes where its first session is, its sessions gathered under it.
             guard let g = m.group.value else {

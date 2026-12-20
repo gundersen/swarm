@@ -22,15 +22,7 @@ enum TemporaryFiles {
     /// Writes `data` as `named` in a fresh folder under `folder`, quarantined so Gatekeeper
     /// checks it, after clearing that folder's day-old files. Only the last path component is used.
     static func write(_ data: Data, named: String, folder: String) -> URL? {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent(folder, isDirectory: true)
-        clean(root)
-        var name = (named as NSString).lastPathComponent
-        if name.isEmpty || name == "." || name == ".." || name == "/" { name = "file" }
-        let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        guard (try? fm.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { return nil }
-        let url = dir.appendingPathComponent(name)
-        guard (try? data.write(to: url)) != nil else { return nil }
+        guard let url = place(named: named, folder: folder), (try? data.write(to: url)) != nil else { return nil }
         #if os(macOS)
         var values = URLResourceValues()
         values.quarantineProperties = [
@@ -41,6 +33,24 @@ enum TemporaryFiles {
         try? marked.setResourceValues(values)
         #endif
         return url
+    }
+
+    /// Where a file named `named` goes in a fresh folder under `folder`, for a file written
+    /// another way, such as a video downloaded straight to disk. Clears the folder's day-old files.
+    static func place(named: String, folder: String) -> URL? {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(folder, isDirectory: true)
+        clean(root)
+        var name = (named as NSString).lastPathComponent
+        if name.isEmpty || name == "." || name == ".." || name == "/" { name = "file" }
+        let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        guard (try? fm.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { return nil }
+        return dir.appendingPathComponent(name)
+    }
+
+    /// Removes a file `place` gave, with its folder.
+    static func remove(_ url: URL) {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 
     private static func clean(_ root: URL) {

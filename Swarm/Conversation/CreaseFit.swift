@@ -10,11 +10,23 @@ struct CreaseFit: Equatable {
 
     init() {}
 
-    /// The conversation's frame, its bottom safe area (the keyboard's, while it's up) and the crease.
+    /// The conversation's height, its bottom safe area (the keyboard's, while it's up) and the crease.
+    /// Stores height rather than full global frame so horizontal sidebar slides never re-evaluate the conversation.
     struct Area: Equatable {
-        var frame: CGRect = .zero
+        var height: CGFloat = 0
         var safeBottom: CGFloat = 0
         var fold: CGRect?
+    }
+
+    /// Width of the trailing panel so its leading divider lands on a vertical book-mode fold.
+    /// Nil when there is no active vertical crease splitting the window into two usable halves.
+    static func bookPanelWidth(windowWidth: CGFloat, verticalFold: CGRect?) -> CGFloat? {
+        guard let fold = verticalFold,
+              fold.height > fold.width,
+              fold.minX > 0, fold.maxX < windowWidth else { return nil }
+        let trailing = (windowWidth - fold.midX).rounded()
+        guard trailing >= 180, windowWidth - trailing >= 180 else { return nil }
+        return trailing
     }
 
     #if os(iOS)
@@ -24,12 +36,20 @@ struct CreaseFit: Equatable {
             fold = proxy.reservedRegions(kind: .division)
                 .first(where: { $0.isActive && $0.frame.width > $0.frame.height })?.frame
         }
-        return Area(frame: proxy.frame(in: .global), safeBottom: proxy.safeAreaInsets.bottom, fold: fold)
+        return Area(height: proxy.size.height, safeBottom: proxy.safeAreaInsets.bottom, fold: fold)
+    }
+
+    /// Trailing panel width aligned to the active vertical book-mode fold on a foldable device.
+    static func bookPanelWidth(_ proxy: GeometryProxy) -> CGFloat? {
+        guard #available(iOS 27.1, *) else { return nil }
+        let verticalFold = proxy.reservedRegions(kind: .division)
+            .first(where: { $0.isActive && $0.frame.height > $0.frame.width })?.frame
+        return bookPanelWidth(windowWidth: proxy.size.width, verticalFold: verticalFold)
     }
 
     init(_ space: Area) {
         guard let fold = space.fold else { return }
-        let bottom = space.frame.height - space.safeBottom
+        let bottom = space.height - space.safeBottom
         guard fold.minY < bottom, fold.maxY > 0 else { return }
         let below = bottom - fold.maxY - Space.s
         if below >= 60 {

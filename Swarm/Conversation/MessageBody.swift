@@ -9,10 +9,15 @@ struct MessageBody: View {
     @Environment(\.textSelectable) private var selectable
 
     private func words(_ t: String) -> some View {
-        // A step under replies, so the bubble stays compact.
-        InlineMarkdown(FileLinks.linkify(t))
-            .font(ChatStyle.font(15))
-            .lineSpacing(ChatStyle.space(Space.xxs))
+        let blocks = Self.paragraphs(of: t)
+        return VStack(alignment: .leading, spacing: ChatStyle.space(Space.xs) + 2) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, part in
+                // A step under replies, so the bubble stays compact.
+                InlineMarkdown(FileLinks.linkify(part))
+                    .font(ChatStyle.font(15))
+                    .lineSpacing(ChatStyle.space(Space.xxs))
+            }
+        }
     }
 
     var body: some View {
@@ -20,11 +25,15 @@ struct MessageBody: View {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 switch segment {
                 case .text(let t):
+                    #if os(macOS)
                     if selectable {
                         words(t).textSelection(.enabled).selectableTextTint()
                     } else {
                         words(t)
                     }
+                    #else
+                    words(t)
+                    #endif
                 case .pasted(let content):
                     PastedCard(content: content)
                 }
@@ -38,6 +47,38 @@ extension MessageBody {
     static func withoutPaths(_ text: String, _ paths: [String]) -> String {
         paths.reduce(text) { $0.replacingOccurrences(of: $1, with: "") }
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Splits a user message into visually spaced paragraphs: blank lines always separate blocks,
+    /// and a single newline after sentence-ending punctuation separates stacked prose lines (such
+    /// as queued messages the agent joined with `\n`), while keeping lists and quotes tight.
+    static func paragraphs(of text: String) -> [String] {
+        guard text.contains("\n") else { return [text] }
+        let lines = text.components(separatedBy: "\n")
+        var blocks: [String] = []
+        var current: [String] = []
+        func isStructured(_ line: String) -> Bool {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            return t.hasPrefix(">") || t.hasPrefix("```") || t.hasPrefix("~~~")
+                || t.range(of: #"^(?:[-*+]|\d+[.)])\s+"#, options: .regularExpression) != nil
+        }
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                if !current.isEmpty { blocks.append(current.joined(separator: "\n")); current = [] }
+                continue
+            }
+            if let prev = current.last?.trimmingCharacters(in: .whitespaces),
+               let lastChar = prev.last, ".?!".contains(lastChar),
+               !isStructured(prev), !isStructured(trimmed) {
+                blocks.append(current.joined(separator: "\n"))
+                current = [line]
+            } else {
+                current.append(line)
+            }
+        }
+        if !current.isEmpty { blocks.append(current.joined(separator: "\n")) }
+        return blocks.isEmpty ? [text] : blocks
     }
 }
 
@@ -95,7 +136,9 @@ private struct PastedCard: View {
                     .font(ChatStyle.font(14))
                     .foregroundStyle(.primary.opacity(0.85))
                     .lineSpacing(ChatStyle.space(Space.xxs))
+                    #if os(macOS)
                     .textSelection(.enabled).selectableTextTint()
+                    #endif
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, ChatStyle.space(Space.sm))
                     .overlay(alignment: .leading) {

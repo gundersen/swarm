@@ -165,7 +165,11 @@ else
 fi
 
 # ---- Locating transcripts ----------------------------------------------------------------------
+# A newer run with the agent's pane id from another tmux server, where pane ids also start at %0.
+dpid=$(tmux display-message -p -t '=loop:' '#{pane_pid}')
+printf '{"pid":%s,"sessionId":"9999ffff-0000-4000-8000-000000000009","cwd":"%s","tmux":"elsewhere:@0.%s","status":"idle"}\n' "$dpid" "$P" "${tm##*.}" > "$HOME/.claude/sessions/$dpid.json"
 quiet claude-locate run_script "$S/claude-locate.sh"
+rm -f "$HOME/.claude/sessions/$dpid.json"
 [ "$(sed -n 1p "$O/claude-locate.out")" = "$sid" ] && [ "$(sed -n 3p "$O/claude-locate.out")" = "$T" ] \
   && pass "claude locate finds the transcript" || bad "claude locate printed: $(tr '\n' ' ' < "$O/claude-locate.out")"
 quiet codex-locate run_script "$S/codex-locate.sh"

@@ -8,8 +8,11 @@ struct QueuedMessageRow: View {
     let conversation: Conversation
     /// Whether the agent is working.
     let working: Bool
-    /// Waiting its turn: sent while the agent was working, and it still is.
-    private var waits: Bool { working && message.queued }
+    /// Waiting its turn: sent while the agent was working, and it still is (or another queued
+    /// message is interrupting it now).
+    private var waits: Bool { (working || conversation.sendingQueued) && message.queued }
+    /// This specific message is being sent now.
+    private var sending: Bool { conversation.sendingQueuedID == message.id }
     /// The message tapped once; a second tap sends it now.
     @Binding var sendNow: PendingMessage?
 
@@ -18,11 +21,11 @@ struct QueuedMessageRow: View {
             UserBubble(text: message.text, host: conversation.host, segments: conversation.segments)
                 .environment(\.textSelectable, false)
                 .environment(\.imagesUseMessageMenu, true)
-                .opacity(waits && !conversation.sendingQueued ? 0.55 : 1)
-                .animation(Motion.quick, value: conversation.sendingQueued)
-            if waits, conversation.sendingQueued {
+                .opacity(waits && !sending ? 0.55 : 1)
+                .animation(Motion.quick, value: sending)
+            if sending {
                 HStack(spacing: ChatStyle.space(Space.xs)) {
-                    Loading(size: .small)
+                    Loading(size: .mini)
                     Text("Sending")
                 }
                 .font(ChatStyle.font(.caption, weight: .medium))
@@ -42,7 +45,7 @@ struct QueuedMessageRow: View {
         .contentShape(Rectangle())
         .menu {
             var items = MessageCopy.items(message.text)
-            if waits {
+            if waits, !conversation.sendingQueued {
                 items.append(MenuAction("Send Now", symbol: "arrow.up.circle") {
                     Task { await conversation.sendQueuedNow(message) }
                 })
@@ -59,7 +62,7 @@ struct QueuedMessageRow: View {
         .swipeToDelete(action: delete)
         #endif
         .onTapGesture {
-            guard waits else { return }
+            guard waits, !conversation.sendingQueued else { return }
             if sendNow == message {
                 sendNow = nil
                 Task { await conversation.sendQueuedNow(message) }
@@ -84,6 +87,8 @@ struct QueuedMessageRow: View {
 private struct SwipeToDelete: ViewModifier {
     let action: () -> Void
     @State private var offset: CGFloat = 0
+    @State private var horizontal: Bool?
+    @GestureState private var dragging = false
     private static let threshold: CGFloat = 90
 
     func body(content: Content) -> some View {
@@ -99,21 +104,42 @@ private struct SwipeToDelete: ViewModifier {
                     .opacity(offset < -12 ? 1 : 0)
             }
             .simultaneousGesture(
-                DragGesture(minimumDistance: 24)
+                DragGesture(minimumDistance: 20)
+                    .updating($dragging) { _, state, _ in state = true }
                     .onChanged { g in
-                        guard abs(g.translation.width) > abs(g.translation.height) * 1.5 else { return }
+                        if horizontal == nil {
+                            horizontal = abs(g.translation.width) > abs(g.translation.height) * 1.5
+                        }
+                        guard horizontal == true else { return }
                         offset = min(0, g.translation.width)
                     }
                     .onEnded { g in
+                        let wasHorizontal = horizontal == true
+                        horizontal = nil
+                        guard wasHorizontal else {
+                            if offset != 0 { withAnimation(Motion.gentle) { offset = 0 } }
+                            return
+                        }
                         if offset < -Self.threshold {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            withAnimation(Motion.quick) { offset = -600 }
+                            Haptics.stop()
+                            withAnimation(Motion.quick) { offset = -1200 }
                             action()
+                            // Recover cleanly if deletion fails and the row stays in the list.
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .seconds(1))
+                                if offset <= -1000 { withAnimation(Motion.gentle) { offset = 0 } }
+                            }
                         } else {
                             withAnimation(Motion.gentle) { offset = 0 }
                         }
                     }
             )
+            .onChange(of: dragging) { was, active in
+                if was && !active && (horizontal != nil || (offset < 0 && offset > -1000)) {
+                    horizontal = nil
+                    withAnimation(Motion.gentle) { offset = 0 }
+                }
+            }
     }
 }
 

@@ -101,6 +101,7 @@ final class SessionStore {
     let marks: SessionMarks
     @ObservationIgnored private let log: StateLog
     @ObservationIgnored private let cache = SessionCache()
+    @ObservationIgnored private let restore = SessionRestore()
     /// Called once a burst of host answers settles, for notifications and the Live Activity.
     @ObservationIgnored var onPublish: ((SessionStore) -> Void)?
     /// The session each started one was started from, and when, to list it right after. Kept
@@ -108,6 +109,8 @@ final class SessionStore {
     @ObservationIgnored var startedFrom: [String: Stamped<String>] = [:]
     /// Called for a session that's new under the name of one that ended, whose marks are gone.
     @ObservationIgnored var onNewUnderOldName: @MainActor (String) -> Void = { _ in }
+    /// Called when a session's id changes because it was renamed on the host.
+    @ObservationIgnored var onRename: @MainActor (String, String) -> Void = { _, _ in }
     /// Called with each command an agent sends, once.
     @ObservationIgnored var onCommand: @MainActor (HostCommands.Command) -> Void = { _ in }
 
@@ -119,6 +122,8 @@ final class SessionStore {
         self.marks = marks
         self.log = log
         marks.share = { [weak log] host, line in log?.share(host, line) }
+        marks.shareAll = { [weak log] line in log?.shareAll(line) }
+        marks.layoutHost = { [weak log] in log?.resolvedLayoutHost }
         log.arrange = { [weak self] in self?.arrange() }
         loadCache()
         refreshSidebar()
@@ -233,6 +238,7 @@ final class SessionStore {
         case .failed(let error, let number):
             guard isNewest(number, from: name) else { return }
             markHostFailed(name, error)
+            arrange()
         case .command(let command):
             onCommand(command)
             return
@@ -241,7 +247,6 @@ final class SessionStore {
             return
         }
         if !hasScanned { hasScanned = true }
-        arrange()
         publishSoon()
     }
 
@@ -262,13 +267,71 @@ final class SessionStore {
             for (id, anchor) in chunk.from { startedFrom[id] = anchor }
         }
         let found = snapshot.sessions
+        let previous = sessions.filter { $0.host == name }
+        let renames = Self.detectedRenames(from: previous, to: found)
+        for (old, new) in renames { marks.migrate(old, to: new, host: name) }
         provisioner.prepare(host, kitMissing: snapshot.kitMissing)
+        let lost = restore.note(host: name, boot: snapshot.boot,
+                                sessions: SessionRestore.saved(found, order: marks.order, placed: marks.placed) { marks[$0] })
+        if let boot = snapshot.boot, !lost.isEmpty { startAgain(lost, on: host, boot: boot) }
         for id in marks.noteScan(found, host: name) { onNewUnderOldName(id) }
+        putBack(restore.arrived(found))
         failingSince[name] = nil
-        // One write, and none when nothing changed: every write redraws the list and the open session.
-        let updated = sessions.filter { $0.host != name } + found
-        if updated != sessions { sessions = updated }
         if hostState[name] != .ok(found.count) { hostState[name] = .ok(found.count) }
+        // Arrange before writing `sessions` so multi-host scans write `sessions` and `index()` once.
+        let merged = sessions.filter { $0.host != name } + found
+        arrange(merged)
+        for (old, new) in renames { onRename(old, new) }
+    }
+
+    /// Starts a restarted machine's sessions again, then scans it, so they show up at once.
+    private func startAgain(_ sessions: [SessionRestore.Saved], on host: Host, boot: String) {
+        Logger.scan.info("\(host.name, privacy: .public) restarted: starting \(sessions.count) sessions again")
+        Task {
+            guard let started = try? await pool.run(SessionRestore.command(sessions, host: host.name, boot: boot), on: host),
+                  !started.isEmpty else { return }
+            restore.started(sessions.filter { started.contains($0.id(host: host.name)) }, host: host.name)
+            await refresh()
+        }
+    }
+
+    /// Gives sessions started again their group, tag, icon and place in the list back. Dated now,
+    /// these win over the clears every device makes for a session new under an old name.
+    private func putBack(_ back: [(id: String, saved: SessionRestore.Saved)]) {
+        guard !back.isEmpty else { return }
+        var order = marks.order
+        for (id, s) in back {
+            if let group = s.group { marks.setGroup(group, for: id) }
+            if let tag = s.tag { marks.setTag(tag, for: id) }
+            if let icon = s.icon { marks.setIcon(icon, for: id) }
+            if s.hidden { marks.setHidden(true, for: id) }
+            if s.placed { marks.placed.insert(id) }
+            order = SessionRestore.order(order, putting: id, after: s.after)
+        }
+        marks.order = order
+        marks.shareOrder()
+    }
+
+    /// Pairs sessions that disappeared from a host with ones that appeared on the same host and
+    /// tmux server with the same creation time, when the match is unambiguous: those were renamed.
+    static func detectedRenames(from previous: [TmuxSession], to found: [TmuxSession]) -> [(old: String, new: String)] {
+        let previousIDs = Set(previous.map(\.id))
+        let foundIDs = Set(found.map(\.id))
+        let gone = previous.filter { !foundIDs.contains($0.id) }
+        let added = found.filter { !previousIDs.contains($0.id) }
+        guard !gone.isEmpty, !added.isEmpty else { return [] }
+        var pairs: [(old: String, new: String)] = []
+        for old in gone {
+            let matches = added.filter {
+                $0.host == old.host && $0.socket == old.socket && $0.created == old.created
+            }
+            guard matches.count == 1, let match = matches.first else { continue }
+            let reverse = gone.filter {
+                $0.host == match.host && $0.socket == match.socket && $0.created == match.created
+            }
+            if reverse.count == 1 { pairs.append((old.id, match.id)) }
+        }
+        return pairs
     }
 
     /// Keeps a failing host's rows, dimmed, until it has failed for `staleHostRemoval`.
@@ -301,16 +364,17 @@ final class SessionStore {
     /// Puts sessions in the saved order (see `SessionOrdering`) and forgets the read marks of
     /// sessions gone from hosts that answered. Writes back only what changed: each write notifies
     /// every view that reads it, and saves the marks.
-    private func arrange() {
+    private func arrange(_ input: [TmuxSession]? = nil) {
+        let current = input ?? sessions
         let answered = Set(hostState.compactMap { if case .ok = $1 { $0 } else { nil } })
-        let result = SessionOrdering.arrange(sessions, order: marks.order, dragged: marks.placed, groups: marks.groups,
-                                             startedFrom: SessionOrdering.origins(startedFrom, of: sessions), answered: answered)
+        let result = SessionOrdering.arrange(current, order: marks.order, dragged: marks.placed, groups: marks.groups,
+                                             startedFrom: SessionOrdering.origins(startedFrom, of: current), answered: answered)
         let live = Set(result.sessions.map(\.id))
         startedFrom = startedFrom.filter { live.contains($0.key) || Date.now.timeIntervalSince1970 - $0.value.at < 600 }
         for (id, group) in result.joinGroup { marks.setGroup(group, for: id) }
         if result.sessions != sessions { sessions = result.sessions }
         if result.order != marks.order { marks.order = result.order }
-        marks.forgetReads(keeping: Set(result.sessions.map(\.id)), answered: answered)
+        marks.forgetReads(keeping: live, answered: answered)
     }
 
     // MARK: - Per session
@@ -389,8 +453,11 @@ final class SessionStore {
     /// What kind of machine each host is, detected once and remembered.
     var machines: [String: Machine] { provisioner.machines }
 
+    /// Flushes pending state log lines immediately, before the app suspends.
+    func flushStateLog() { log.flushNow() }
+
     /// Moves `id` just before `target`, or to the end without one, in a list that may skip rows.
-    func move(_ id: String, before target: String?) {
+    func move(_ id: String, before target: String?, share: Bool = true) {
         guard id != target, let from = sessions.firstIndex(where: { $0.id == id }) else { return }
         marks.placed.insert(id)
         var list = sessions
@@ -400,7 +467,7 @@ final class SessionStore {
         sessions = list
         let shown = list.map(\.id)
         marks.order = shown + marks.order.filter { !shown.contains($0) }
-        marks.shareOrder()
+        if share { marks.shareOrder() }
         refreshSidebar()
     }
 
@@ -413,13 +480,27 @@ final class SessionStore {
         await refresh()
     }
 
-    func rename(_ s: TmuxSession, to newName: String) async throws {
-        guard let host = hosts.host(named: s.host) else { return }
+    @discardableResult
+    func rename(_ s: TmuxSession, to newName: String) async throws -> String? {
+        guard let host = hosts.host(named: s.host) else { return nil }
         let clean = Self.sanitize(newName)
-        guard !clean.isEmpty, clean != s.name else { return }
+        guard !clean.isEmpty, clean != s.name else { return nil }
         try await pool.run(TmuxCommand(s).rename(to: clean), on: host)
-        marks.migrate(s.id, to: TmuxSession.id(host: s.host, socket: s.socket, name: clean), host: s.host)
-        await refresh()
+        let newID = TmuxSession.id(host: s.host, socket: s.socket, name: clean)
+        if let i = sessions.firstIndex(where: { $0.id == s.id }) {
+            marks.migrate(s.id, to: newID, host: s.host)
+            var renamed = sessions[i]
+            renamed.name = clean
+            sessions[i] = renamed
+            arrange()
+            refreshSidebar()
+            publishSoon()
+        }
+        let hostName = s.host
+        Task {
+            if let event = await monitor(for: hostName).scan() { handle(event, from: hostName) }
+        }
+        return newID
     }
 
     /// Swaps `:`, `.` and spaces for dashes, since tmux reads `:` and `.` as target separators.

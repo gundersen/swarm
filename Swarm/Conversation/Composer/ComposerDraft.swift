@@ -28,6 +28,12 @@ enum ComposerDraft {
         return !name.isEmpty && commands.contains { $0.lowercased() == name }
     }
 
+    /// Whether pressing Return submits the draft instead of starting a new line.
+    /// Modified Return (such as Shift-Return) always inserts a newline; IME composition never submits.
+    static func shouldSubmitOnReturn(sendWithReturn: Bool, hasModifier: Bool, hasMarkedText: Bool) -> Bool {
+        sendWithReturn && !hasModifier && !hasMarkedText
+    }
+
     /// A saved draft that is the start of the message sent last: saved while it was typed and
     /// written back after it went, it came back on relaunch, and the next message went out joined to it.
     static func isStale(_ saved: String, sent: String?) -> Bool {

@@ -7,7 +7,7 @@ struct CodexPlugin: AgentPlugin {
     let name = "Codex"
     let shortName = "Codex"
     let command = "codex"
-    func resumeCommand(conversation: String) -> String? { "codex resume \(shellQuoted(conversation))" }
+    func resumeCommand(conversation id: String) -> String? { "codex resume \(shellQuoted(id))" }
     let mark = AgentMark.symbol("chevron.left.forwardslash.chevron.right")
     var transcripts: (any TranscriptSource)? { CodexTranscripts() }
 
@@ -42,6 +42,9 @@ struct CodexPlugin: AgentPlugin {
         screen.signIn = ScreenText.signIn(in: lines, marker: "Enter this one-time code", message: "Sign in to Codex")
             ?? ScreenText.signIn(in: lines, marker: "Finish signing in via your browser", message: "Sign in to Codex")
             ?? expiredLogin(lines)
+        if !screen.working && screen.prompt == nil && screen.signIn == nil {
+            screen.notice = ScreenText.trailingNotice(in: above, prefixes: ["■ ", "⚠️ ", "⚠ "])
+        }
         return screen
     }
 
@@ -67,6 +70,10 @@ struct CodexPlugin: AgentPlugin {
 
     /// Codex's menus move with the arrow keys and take Enter; numbers don't pick.
     func keys(choosing option: AgentPrompt.Option, in prompt: AgentPrompt) -> [String] {
+        prompt.arrowKeys(to: option)
+    }
+
+    func keysToFocusFreeText(_ option: AgentPrompt.Option, in prompt: AgentPrompt) -> [String] {
         prompt.arrowKeys(to: option)
     }
 
@@ -113,6 +120,43 @@ struct CodexTranscripts: TranscriptSource {
     }
 
     func makeParser() -> any TranscriptParser { CodexTranscriptParser() }
+
+    /// Codex's built-in commands plus project and user skills.
+    func commands(project: String, on host: Host) async -> [SlashCommand] {
+        let script = #"""
+        d() { sed -n 's/^description:[[:space:]]*//p' "$1" 2>/dev/null | head -n 1 | sed 's/^["'\'']//; s/["'\'']$//' | cut -c1-140; }
+        for f in \#(shellQuoted(project))/.agents/skills/*/SKILL.md "$HOME"/.agents/skills/*/SKILL.md "$HOME"/.codex/skills/*/SKILL.md; do
+          [ -f "$f" ] || continue
+          printf '%s\t%s\n' "$(basename "$(dirname "$f")")" "$(d "$f")"
+        done
+        true
+        """#
+        let read = RemoteCommand(.script(script), timeout: 10, retry: .idempotent, parse: SlashCommand.parse)
+        let raw = (try? await ConnectionPool.shared.run(read, on: host)) ?? []
+        var seen: Set<String> = []
+        let found = raw.filter { seen.insert($0.name).inserted }
+        return Self.builtIns.filter { !seen.contains($0.name) } + found
+    }
+
+    nonisolated static let builtIns: [SlashCommand] = [
+        ("clear", "Start a new conversation"),
+        ("compact", "Summarize the conversation to free up context"),
+        ("diff", "Show git diff of workspace changes"),
+        ("exit", "Quit Codex"),
+        ("init", "Write an AGENTS.md for this project"),
+        ("logout", "Sign out of Codex"),
+        ("mcp", "List configured MCP servers"),
+        ("mention", "Attach a file to your prompt"),
+        ("model", "Pick the model and reasoning effort"),
+        ("new", "Start a new conversation"),
+        ("permissions", "Change approval and sandbox mode"),
+        ("plan", "Switch to plan mode"),
+        ("quit", "Quit Codex"),
+        ("resume", "Resume an earlier conversation"),
+        ("review", "Review changes for issues"),
+        ("skills", "List available skills"),
+        ("status", "Show session configuration and token usage"),
+    ].map { SlashCommand(name: $0.0, detail: $0.1) }
 
     /// A turn's reasoning effort: under its collaboration mode in newer rollouts, on the turn in older ones.
     static func effort(in turn: [String: Any]) -> String? {

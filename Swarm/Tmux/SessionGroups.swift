@@ -71,6 +71,7 @@ extension SessionStore {
             }
             if target != nil { break }
         }
-        for m in members { move(m.id, before: target) }
+        for m in members { move(m.id, before: target, share: false) }
+        if !members.isEmpty { marks.shareOrder() }
     }
 }

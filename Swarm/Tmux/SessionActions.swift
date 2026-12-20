@@ -6,20 +6,18 @@ extension EnvironmentValues {
     @Entry var listFillsWindow = false
 }
 
-/// The list's toolbar actions: New Session, and on iOS Settings while no session is open.
-/// The Mac has ⌘N and Settings in its menus.
+/// The list's toolbar actions: New Session on the Mac (iOS puts it at the bottom of the sidebar),
+/// and on iOS Settings while no session is open.
 struct SessionActions: ToolbarContent {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
 
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            #if os(macOS)
             Button { window.showNewSession = true } label: { Image(systemName: "plus") }
-                #if os(iOS)
-                .keyboardShortcut("n", modifiers: .command)
-                #endif
                 .accessibilityLabel("New Session")
-            #if os(iOS)
+            #else
             if window.selectedID == nil {
                 Button { model.showSettings = true } label: { Image(systemName: "gearshape") }
                     .keyboardShortcut(",", modifiers: .command)

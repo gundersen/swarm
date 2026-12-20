@@ -19,9 +19,10 @@ struct PDFPane: View {
                 Loading()
             }
         }
+        .animation(Motion.gentle, value: pdf != nil)
         .fillsCanvas()
         .siblingKeys(doc)
-        .paneBar(title: doc.name, subtitle: doc.host.name, isRoot: isRoot, onClose: onClose) { FileWindowMenu(doc: doc) }
+        .paneBar(title: doc.name, subtitle: doc.host.name, isRoot: isRoot, hasOwnMenu: true, onClose: onClose) { FileWindowMenu(doc: doc) }
         .task(id: doc.id) {
             pdf = nil
             if doc.data == nil { await doc.load() }

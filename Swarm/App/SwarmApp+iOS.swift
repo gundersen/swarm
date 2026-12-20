@@ -20,6 +20,9 @@ struct SwarmApp: App {
                 .appAppearance()
         }
         .commands {
+            CommandGroup(replacing: .newItem) {
+                NewWindowButton()
+            }
             SwarmCommands(model: model)
             PersonalDataCommands()
         }

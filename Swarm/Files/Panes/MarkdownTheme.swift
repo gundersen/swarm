@@ -20,6 +20,55 @@ extension MarkdownUI.Theme {
         return theme
     }
 
+    /// Static prose theme for `ImageRenderer` snapshots (conversations and Markdown previews):
+    /// replaces horizontal scroll containers on code blocks and uses `TableImage` so table
+    /// borders draw cleanly in a single render pass.
+    @MainActor static func exportProse(body: CGFloat, headings: CGFloat) -> MarkdownUI.Theme {
+        prose(body: body, headings: headings, wideTables: false)
+            .codeBlock { configuration in
+                let language = configuration.language?.trimmingCharacters(in: .whitespaces) ?? ""
+                let hasLanguage = !language.isEmpty
+                VStack(alignment: .leading, spacing: 0) {
+                    if hasLanguage {
+                        Text(language.uppercased())
+                            .font(.system(size: (body * 0.66).rounded(), weight: .semibold))
+                            .tracking(body * 0.04)
+                            .foregroundStyle(.tertiary)
+                            .relativePadding(.horizontal, length: .em(1.2))
+                            .relativePadding(.top, length: .em(0.85))
+                    }
+                    configuration.label
+                        .fixedSize(horizontal: false, vertical: true)
+                        .relativeLineSpacing(.em(0.38))
+                        .markdownTextStyle {
+                            FontFamily(.custom(Theme.fontRegular))
+                            FontSize(.em(0.84))
+                        }
+                        .relativePadding(.horizontal, length: .em(1.2))
+                        .relativePadding(.top, length: .em(hasLanguage ? 0.45 : 1))
+                        .relativePadding(.bottom, length: .em(1))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.surface, in: RoundedRectangle.rounded(Radius.s + 2))
+                .overlay {
+                    RoundedRectangle.rounded(Radius.s + 2)
+                        .strokeBorder(Theme.hairline, lineWidth: 0.5)
+                }
+                .relativePadding(.bottom, length: .em(0.9))
+                .markdownMargin(top: .em(1.4), bottom: .em(0.9))
+            }
+            .table { configuration in
+                Group {
+                    if let table = CopiedTable(markdown: configuration.content.renderMarkdown()) {
+                        TableImage(table: table, textSize: body, padding: 0)
+                    } else {
+                        configuration.label
+                    }
+                }
+                .markdownMargin(top: .em(1.2), bottom: .em(1.6))
+            }
+    }
+
     @MainActor private static var tableImageThemes: [CGFloat: MarkdownUI.Theme] = [:]
 
     /// The app's Markdown typography for documents and replies, after the Desertant Obsidian theme.
@@ -169,16 +218,40 @@ extension MarkdownUI.Theme {
             }
         theme = theme
             .table { configuration in
+                #if os(macOS)
+                let table = styledTable(configuration.label, rule: rule)
+                    .tableMenu(configuration.content, textSize: body)
                 Group {
                     if wideTables {
-                        WideTable { styledTable(configuration.label, rule: rule) }
+                        WideTable { table }
                     } else {
-                        ScrollView(.horizontal, showsIndicators: false) { styledTable(configuration.label, rule: rule) }
-                            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            table.padding(Space.s)
+                        }
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        .padding(-Space.s)
                     }
                 }
-                .tableMenu(configuration.content, textSize: body)
                 .markdownMargin(top: .em(1.4), bottom: .em(1.9))
+                #else
+                let table = styledTable(configuration.label, rule: rule)
+                Group {
+                    if wideTables {
+                        WideTable(menuContent: configuration.content, menuTextSize: body) { table }
+                    } else {
+                        ZStack(alignment: .leading) {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                table.padding(Space.s)
+                            }
+                            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        }
+                        .contentShape(Rectangle())
+                        .tableMenu(configuration.content, textSize: body)
+                        .padding(-Space.s)
+                    }
+                }
+                .markdownMargin(top: .em(1.4), bottom: .em(1.9))
+                #endif
             }
             .tableCell { configuration in
                 CappedWidth(max: body * 17) {

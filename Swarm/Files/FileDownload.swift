@@ -94,6 +94,23 @@ enum FileDownload {
     }
 
     #if os(iOS)
+    /// Photos and videos straight into the Photos library, through temporary copies removed after.
+    static func saveToPhotos(_ paths: [String], on host: Host) async {
+        var saved: [URL] = []
+        for path in paths {
+            guard let url = TemporaryFiles.place(named: (path as NSString).lastPathComponent, folder: "Photos") else { continue }
+            do {
+                try await RemoteFiles.download(path, on: host, to: url)
+                saved.append(url)
+            } catch {
+                TemporaryFiles.remove(url)
+            }
+        }
+        guard !saved.isEmpty else { return UINotificationFeedbackGenerator().notificationOccurred(.error) }
+        await PhotoLibrary.save(saved)
+        for url in saved { TemporaryFiles.remove(url) }
+    }
+
     private static func share(_ url: URL) { share([url]) }
 
     private static func share(_ urls: [URL]) {

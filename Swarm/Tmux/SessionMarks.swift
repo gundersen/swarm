@@ -9,6 +9,10 @@ import Observation
 @Observable
 final class SessionMarks {
     @ObservationIgnored var share: @MainActor (_ host: String, _ line: String) -> Void = { _, _ in }
+    /// Sends a layout-wide line (such as sidebar order) to every configured host.
+    @ObservationIgnored var shareAll: @MainActor (_ line: String) -> Void = { _ in }
+    /// The host for single-host layout entries (such as the last open session).
+    @ObservationIgnored var layoutHost: @MainActor () -> String? = { StateLog.layoutHost }
     /// Called when another device opened a session after this one did.
     @ObservationIgnored var openedElsewhere: @MainActor () -> Void = {}
 
@@ -83,18 +87,28 @@ final class SessionMarks {
         return s
     }
 
-    /// Saves on the next turn, so a scan that touches many sessions writes once. The encoding
-    /// happens off the main actor; `MarksWriter` keeps only the newest of overlapping writes.
+    /// Coalesces writes so frequent scan screen-hash updates don't encode UserDefaults every second.
+    /// The encoding happens off the main actor; `MarksWriter` keeps only the newest write.
     private func saveSoon() {
         guard saving == nil else { return }
         saving = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
             guard let self else { return }
             saving = nil
-            saves += 1
-            // UserDefaults is thread-safe, as its documentation says, but isn't marked Sendable.
-            nonisolated(unsafe) let defaults = defaults
-            await MarksWriter.shared.write(saved, number: saves, to: defaults)
+            flushSave()
         }
+    }
+
+    /// Writes saved marks now, for app backgrounding.
+    func flushSave() {
+        saving?.cancel()
+        saving = nil
+        saves += 1
+        // UserDefaults is thread-safe, as its documentation says, but isn't marked Sendable.
+        nonisolated(unsafe) let defaults = defaults
+        let snapshot = saved
+        let number = saves
+        Task { await MarksWriter.shared.write(snapshot, number: number, to: defaults) }
     }
 
     @ObservationIgnored private var saves = 0
@@ -295,7 +309,12 @@ final class SessionMarks {
         }
         var next = sessions
         next[old] = nil
-        next[new] = moved
+        if var existing = next[new], existing.born == moved.born {
+            existing.adopt(synced: moved, tiesWin: false)
+            next[new] = existing
+        } else {
+            next[new] = moved
+        }
         sessions = next
 
         let now = Date.now.timeIntervalSince1970
@@ -337,17 +356,16 @@ final class SessionMarks {
     // MARK: - Order
 
     func shareOrder() {
-        guard let home = StateLog.layoutHost else { return }
-        let now = Date.now.timeIntervalSince1970
+        let now = max(floor(Date.now.timeIntervalSince1970), floor(orderAt) + 1)
         orderAt = now
-        share(home, StateLog.orderLine(order, placed: placed, at: now))
+        shareAll(StateLog.orderLine(order, placed: placed, at: now))
     }
 
     /// Offers the layout host this device's order from before the order synced, dated 1.
     func offerUntimedOrder() {
-        guard let home = StateLog.layoutHost, orderAt == 0, !order.isEmpty else { return }
+        guard orderAt == 0, !order.isEmpty else { return }
         orderAt = 1
-        share(home, StateLog.orderLine(order, placed: placed, at: 1))
+        shareAll(StateLog.orderLine(order, placed: placed, at: 1))
     }
 
     /// Another device's order, when it's newer: its sessions first, then any it didn't know that
@@ -368,7 +386,7 @@ final class SessionMarks {
 
     /// A session opened here, shared with the other devices.
     func shareOpen(_ id: String) {
-        guard let home = StateLog.layoutHost, id != open.value || !openHere else { return }
+        guard let home = layoutHost(), id != open.value || !openHere else { return }
         let now = Date.now.timeIntervalSince1970
         open = Stamped(id, at: now)
         openHere = true

@@ -50,15 +50,23 @@ struct PaneInput {
         try await run(cmd)
     }
 
-    /// Moves to a free-text answer with `keys`, clears what's typed there, types the text and
-    /// submits it with `submit`.
-    func answer(_ text: String, moving keys: [String], submit: [String] = ["Enter"]) async throws {
+    /// The shell command that moves to a free-text answer with `keys`, clears what's typed there,
+    /// types the text on one line and submits it with `submit`. Newlines become spaces so a
+    /// multiline message doesn't submit early inside a single-line prompt field.
+    func answerCommand(_ text: String, moving keys: [String], submit: [String] = ["Enter"]) -> String {
+        let singleLine = text.replacingOccurrences(of: #"\r\n|\r|\n"#, with: " ", options: .regularExpression)
         var steps: [String] = []
         if !keys.isEmpty { steps += [tmux.sendKeys(keys, pause: 0.25), TmuxCommand.sleep(0.3)] }
         // Ctrl-E, then Ctrl-U clears the whole field. End would jump the menu to its last row.
         steps += [tmux.sendKeys(["C-e", "C-u"], pause: 0.1), TmuxCommand.sleep(0.15)]
-        steps += [tmux.sendLiteral(text), TmuxCommand.sleep(0.2), tmux.sendKeys(submit, pause: 0.25)]
-        try await run(TmuxCommand.script(steps.joined(separator: " && ")))
+        steps += [tmux.sendLiteral(singleLine), TmuxCommand.sleep(0.2), tmux.sendKeys(submit, pause: 0.25)]
+        return TmuxCommand.script(steps.joined(separator: " && "))
+    }
+
+    /// Moves to a free-text answer with `keys`, clears what's typed there, types the text and
+    /// submits it with `submit`.
+    func answer(_ text: String, moving keys: [String], submit: [String] = ["Enter"]) async throws {
+        try await run(answerCommand(text, moving: keys, submit: submit))
     }
 
     /// Presses keys in a row with a pause between each.
@@ -70,13 +78,38 @@ struct PaneInput {
         try await run(TmuxCommand.script(tmux.sendKeys([key])))
     }
 
+    /// The shell script that recalls queued messages and erases `length` characters, waiting after
+    /// the recall key so the agent puts the queue into its input box before backspace runs.
+    func recallQueueCommand(length: Int) -> String? {
+        guard let recall = source.recallQueue(length: length) else { return nil }
+        return TmuxCommand.script(
+            tmux.sendKeys(recall.keys, pause: 0.4),
+            TmuxCommand.sleep(0.4),
+            tmux.sendKey("BSpace", times: recall.erase),
+            TmuxCommand.sleep(0.15)
+        )
+    }
+
     /// Takes queued messages back and erases `length` characters. False when the agent
     /// has no queue.
     func recallQueue(length: Int) async throws -> Bool {
-        guard let recall = source.recallQueue(length: length) else { return false }
-        let cmd = TmuxCommand.script(tmux.sendKeys(recall.keys, pause: 0.4), tmux.sendKey("BSpace", times: recall.erase))
+        guard let cmd = recallQueueCommand(length: length) else { return false }
         try await run(cmd)
         return true
+    }
+
+    /// Presses only the keys that take queued messages back into the input box, for a caller
+    /// that erases by what the box shows. False when the agent has no queue.
+    func pressRecall() async throws -> Bool {
+        guard let recall = source.recallQueue(length: 0) else { return false }
+        try await run(TmuxCommand.script(tmux.sendKeys(recall.keys, pause: 0.2)))
+        return true
+    }
+
+    /// Erases `count` characters before the cursor in the input box.
+    func erase(_ count: Int) async throws {
+        guard count > 0 else { return }
+        try await run(TmuxCommand.script(tmux.sendKey("BSpace", times: count)))
     }
 
     /// Keys sent twice would type twice, so a run goes again only when it never reached the host.

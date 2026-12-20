@@ -78,6 +78,17 @@ final class RemoteDocument: Identifiable {
         loading = false
     }
 
+    /// Reloads the file from the host, bumping `version` even when its own bytes are unchanged
+    /// so views that load linked resources (HTML pages, 3MF models, videos) refresh too.
+    func reload() async {
+        if kind == .video || (name as NSString).pathExtension.lowercased() == "3mf" {
+            await watch()
+            version += 1
+            return
+        }
+        await load()
+    }
+
     func load() async {
         loading = true
         defer { loading = false }
@@ -188,13 +199,20 @@ private struct ReloadsFromHost: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
-        content.task(id: "\(doc.id) \(scenePhase)") {
-            guard scenePhase == .active else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled else { return }
-                await doc.refresh()
+        content
+            .background {
+                Button("Reload") { Task { await doc.reload() } }
+                    .keyboardShortcut("r", modifiers: .command)
+                    .opacity(0)
+                    .accessibilityHidden(true)
             }
-        }
+            .task(id: "\(doc.id) \(scenePhase)") {
+                guard scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { return }
+                    await doc.refresh()
+                }
+            }
     }
 }

@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// The session's name. On the Mac, clicking the selected session's name edits it in place:
 /// Return renames, Escape cancels.
@@ -26,7 +29,9 @@ struct SessionName: View {
         } else {
             label
                 .onTapGesture {
-                    if isSelected {
+                    if NSEvent.modifierFlags.contains(.command) {
+                        model.openInNewWindow(session.id)
+                    } else if isSelected {
                         draft = session.name
                         editing = true
                     } else {

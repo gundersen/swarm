@@ -33,6 +33,8 @@ extension AppModel {
 /// The session's buttons on a side panel's bar, when the panel is on the Duo's rail.
 struct RailSessionToolbar: ToolbarContent {
     let id: String
+    /// False when the side panel already provides the rail's single `•••` menu.
+    var includeMenu = true
     @Environment(AppModel.self) private var model
 
     var body: some ToolbarContent {
@@ -41,9 +43,69 @@ struct RailSessionToolbar: ToolbarContent {
         if let terminal = model.terminals.existing(id), !model.chrome(id).keyboardUp {
             let chrome = model.chrome(id)
             WorkspaceToolbar(id: id, terminal: terminal, isToolbarCrowded: chrome.keyboardUp, isMinimal: chrome.keyboardUp,
+                             includeMenu: includeMenu,
                              transcriptBlocked: model.existingConversation(id: id, identity: model.sessions.identity(of: id))?.blocked == true,
                              photos: Bindable(chrome).photos, uploading: Bindable(chrome).uploading,
                              newTerminalName: Bindable(chrome).newTerminalName)
         }
     }
 }
+
+#if os(iOS)
+/// Appends a Session submenu and Settings to a side panel's own `•••` menu on the Duo rail,
+/// so the rail never shows two `•••` buttons at once.
+struct RailSessionOverflowSection: View {
+    let id: String
+    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
+    @Environment(\.canOpenMultipleWindows) private var supportsMultipleWindows
+    @Environment(\.isRegularWidth) private var isRegularWidth
+
+    var body: some View {
+        if let terminal = model.terminals.existing(id) {
+            let identity = model.sessions.identity(of: id)
+            let hasConversation = identity?.hasConversation == true
+            let chrome = model.chrome(id)
+            Divider()
+            Menu(identity?.name ?? terminal.sessionName, systemImage: "bubble.left") {
+                Button("Screen", systemImage: "display") {
+                    SessionScreen.show(terminal.host, for: id, model: model, regular: isRegularWidth)
+                }
+                Divider()
+                if hasConversation {
+                    Button("Find", systemImage: "magnifyingglass") { window.findInConversation += 1 }
+                    Button("Select Messages", systemImage: "checkmark.circle") { window.selectInConversation += 1 }
+                }
+                if identity != nil {
+                    Button("Session Info…", systemImage: "info.circle") { window.sessionInfo = id }
+                }
+                Button("New Terminal Here", systemImage: "apple.terminal") {
+                    chrome.newTerminalName = WorkspaceToolbar.freeName("\(terminal.sessionName)-terminal", on: terminal.host, in: model)
+                }
+                if supportsMultipleWindows {
+                    Divider()
+                    Button("Move to New Window", systemImage: "macwindow.badge.plus") { model.openInNewWindow(id) }
+                }
+                if terminal.isShell {
+                    Divider()
+                    Button("Close Shell", systemImage: "xmark") { model.closeShell(id) }
+                } else {
+                    Button("Reconnect", systemImage: "arrow.clockwise") { terminal.reconnect() }
+                    Divider()
+                    Button("Close", systemImage: "rectangle.portrait.and.arrow.right") {
+                        model.terminals.close(id)
+                        window.selectedID = nil
+                    }
+                }
+                if identity != nil {
+                    Button("End Session", systemImage: "xmark", role: .destructive) {
+                        if let session = model.session(id: id) { model.endSession(session) }
+                    }
+                    .tint(Theme.destructive)
+                }
+            }
+            Button("Settings", systemImage: "gearshape") { model.showSettings = true }
+        }
+    }
+}
+#endif

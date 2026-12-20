@@ -177,6 +177,30 @@ struct CommandPanel: View {
                 appearance = option
             })
         }
+        if let id = window.selectedID,
+           let name = model.session(id: id)?.name ?? model.shell(id: id)?.name {
+            let current = model.prefs.terminalAppearanceOverride(for: id)
+            for option in TerminalAppearance.allCases where option != current {
+                let (title, symbol) = switch option {
+                case .dark: ("Dark Terminal", "moon")
+                case .light: ("Light Terminal", "sun.max")
+                case .matchApp: ("Default Terminal", "circle.lefthalf.filled")
+                }
+                list.append(Command(id: "terminal-session-appearance-\(option.rawValue)", title: title, subtitle: name, symbol: symbol) {
+                    model.prefs.setTerminalAppearance(option, for: id)
+                })
+            }
+        }
+        for option in TerminalAppearance.allCases where option != model.prefs.terminalAppearance {
+            let (title, symbol) = switch option {
+            case .dark: ("Dark Terminals", "moon")
+            case .light: ("Light Terminals", "sun.max")
+            case .matchApp: ("Match App", "circle.lefthalf.filled")
+            }
+            list.append(Command(id: "terminal-appearance-\(option.rawValue)", title: title, subtitle: "Terminal Appearance", symbol: symbol) {
+                model.prefs.terminalAppearance = option
+            })
+        }
         list.append(Command(id: "settings", title: "Settings", symbol: "gearshape", shortcut: "⌘,", presents: true) { model.showSettings = true })
         list.append(Command(id: "shortcuts", title: "Keyboard Shortcuts", symbol: "keyboard", shortcut: "⌘/", presents: true) { window.showShortcuts = true })
         if let id = window.selectedID, let shell = model.shell(id: id) {

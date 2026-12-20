@@ -24,6 +24,9 @@ struct SettingsWindow: View {
         case .general:
             Form { Section { GeneralRows() } }
                 .formStyle(.grouped)
+        case .conversation:
+            Form { ConversationRows() }
+                .formStyle(.grouped)
         case .notifications:
             Form { NotificationRows() }
                 .formStyle(.grouped)
@@ -168,14 +171,28 @@ private struct HostsPane: View {
     }
 }
 
-/// The Appearance picker in the View menu.
+/// The Appearance pickers in the View menu: app, all terminals, and the active session's terminal.
 struct AppearanceCommands: Commands {
+    let model: AppModel
     @AppStorage(Appearance.key) private var appearance: Appearance = .system
 
     var body: some Commands {
+        @Bindable var prefs = model.prefs
         CommandGroup(before: .toolbar) {
             Picker("Appearance", selection: $appearance) {
                 ForEach(Appearance.allCases) { Text($0.title).tag($0) }
+            }
+            Picker("Terminal Appearance", selection: $prefs.terminalAppearance) {
+                ForEach(TerminalAppearance.allCases) { Text($0.title).tag($0) }
+            }
+            if let id = model.keyWindow?.selectedID {
+                let name = model.session(id: id)?.name ?? model.shell(id: id)?.name
+                Picker(name.map { "Terminal (\($0))" } ?? "This Terminal", selection: Binding(
+                    get: { model.prefs.terminalAppearanceOverride(for: id) },
+                    set: { model.prefs.setTerminalAppearance($0, for: id) }
+                )) {
+                    ForEach(TerminalAppearance.allCases) { Text($0.sessionTitle).tag($0) }
+                }
             }
             Divider()
         }

@@ -45,4 +45,33 @@ struct SignInScreenTests {
         #expect(signIn?.url?.absoluteString == "https://auth.openai.com/codex/device")
         #expect(signIn?.code == "ABCD-EFGHI")
     }
+
+    @Test func claudeLimitAndAPIErrorsSurfaceAsNotice() {
+        let claude = ClaudePlugin()
+        let rule = String(repeating: "─", count: 80)
+        let limit = ["❯ fix the bug", "  ⎿  You've hit your limit · resets 5pm (UTC)", rule, "❯", rule]
+        #expect(claude.read(screen: limit).notice == "You've hit your limit · resets 5pm (UTC)")
+
+        let apiError = ["❯ fix the bug", "  ⎿  API Error: 529 Overloaded. Please try", "     again shortly.", rule, "❯", rule]
+        #expect(claude.read(screen: apiError).notice == "API Error: 529 Overloaded. Please try again shortly.")
+
+        let toolResult = ["⏺ Read(App.swift)", "  ⎿  Read 42 lines", rule, "❯", rule]
+        #expect(claude.read(screen: toolResult).notice == nil)
+
+        let expired = ["❯ fix the bug", "  ⎿  OAuth token has expired. Please run /login.", rule, "❯", rule]
+        let expiredScreen = claude.read(screen: expired)
+        #expect(expiredScreen.signIn != nil)
+        #expect(expiredScreen.notice == nil)
+    }
+
+    @Test func codexErrorLineSurfacesAsNoticeUnlessSignIn() {
+        let codex = CodexPlugin()
+        let limit = ["• Ran git status", "", "■ You've hit your usage limit. Try again later.", "› Ask Codex anything"]
+        #expect(codex.read(screen: limit).notice == "You've hit your usage limit. Try again later.")
+
+        let expired = ["■ Token expired, please sign in again.", "› Ask Codex anything"]
+        let expiredScreen = codex.read(screen: expired)
+        #expect(expiredScreen.signIn != nil)
+        #expect(expiredScreen.notice == nil)
+    }
 }

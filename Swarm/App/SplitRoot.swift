@@ -28,6 +28,8 @@ struct SplitRoot<Session: View, Panel: View>: View {
     /// The sidebar's width while its edge is dragged, as dragged: the split view takes it on release.
     @State private var sidebarDragWidth: CGFloat?
     @AppStorage(DefaultsKey.sidebarWidth) private var sidebarWidth = Double(ColumnLayout.sidebarIdealWidth)
+    /// Panel width aligned to the vertical crease when folded in book mode on a Duo.
+    @State private var bookPanelWidth: CGFloat?
     #endif
 
     /// The selected session's id when its side panel has something to show.
@@ -42,28 +44,39 @@ struct SplitRoot<Session: View, Panel: View>: View {
                 #if os(macOS)
                 .frame(minWidth: ColumnLayout.detailMinWidth, idealWidth: ColumnLayout.detailIdealWidth, maxWidth: .infinity, maxHeight: .infinity)
                 #else
-                // Without the sidebar button, the split view no longer brings the sidebar back on
-                // a swipe from the leading edge, so the swipe is ours. On the detail column, not the
-                // split view: the column's touches never reached a recognizer on the split view.
-                .gesture(EdgePan(
-                    changed: { _ in },
-                    ended: { translation, velocity in
-                        guard translation + velocity * 0.25 > ColumnLayout.drawerSessionPeek else { return }
-                        sidebarTuckedAway = false
-                        withAnimation(Motion.gentle) { window.columns = .all }
-                    },
-                    enabled: window.columns == .detailOnly))
+                // Configure UISplitViewController from a single probe on the detail column so
+                // native interactive leading-edge swipe and overlay behavior work right away.
+                .sidebarWidth(min: ColumnLayout.sidebarMinWidth, ideal: CGFloat(sidebarWidth), max: ColumnLayout.sidebarMaxWidth, overlay: sidebarOverlays)
+                .background {
+                    Button("") {
+                        Keyboard.dismiss()
+                        withAnimation(Motion.gentle) {
+                            window.columns = window.columns == .detailOnly ? .all : .detailOnly
+                        }
+                    }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                    .opacity(0)
+                    .accessibilityHidden(true)
+                }
                 #endif
         }
+        #if os(macOS)
         .navigationSplitViewStyle(.balanced)
+        #else
+        .navigationSplitViewStyle(.automatic)
+        #endif
         #if os(iOS)
-        .toolbar(removing: .sidebarToggle)
         .overlay(alignment: .leading) { SidebarDragGuide(width: sidebarDragWidth) }
+        // Keep the panel column outside NavigationSplitView: wrapping detail's NavigationStack in
+        // an HStack inside UISplitViewController triggered an infinite layout loop on Duo resize.
         .withPanelColumn(inspectorShown.wrappedValue && !panelStepsAside ? openFiles : nil, selection: window.selectedID) { id in
             if showsPins {
-                ResizablePanel(width: $pinsWidth, limit: panelWidthLimit, minimum: ColumnLayout.pinsMinWidth) { panel(id) }
+                ResizablePanel(width: $pinsWidth, limit: panelWidthLimit, minimum: ColumnLayout.pinsMinWidth,
+                               fixedWidth: bookPanelWidth, onDoubleTap: snapPanelToCenter) { panel(id) }
             } else {
-                ResizablePanel(width: $panelOpenWidth, limit: panelWidthLimit) { panel(id) }
+                ResizablePanel(width: $panelOpenWidth, limit: panelWidthLimit,
+                               fixedWidth: bookPanelWidth, onDoubleTap: snapPanelToCenter,
+                               onCommit: { PanelWidth.note(Int($0.rounded()), for: id) }) { panel(id) }
             }
         }
         #else
@@ -76,9 +89,16 @@ struct SplitRoot<Session: View, Panel: View>: View {
             }
         }
         #endif
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+            if abs(windowWidth - w) >= 1 { windowWidth = w }
+        }
         #if os(iOS)
-        .onGeometryChange(for: Bool.self) { $0.safeAreaInsets.trailing - $0.safeAreaInsets.leading > 40 } action: { window.onRail = $0 }
+        .onGeometryChange(for: Bool.self) { $0.safeAreaInsets.trailing - $0.safeAreaInsets.leading > 40 } action: { rail in
+            if window.onRail != rail { window.onRail = rail }
+        }
+        .onGeometryChange(for: CGFloat?.self) { CreaseFit.bookPanelWidth($0) } action: { w in
+            if bookPanelWidth != w { bookPanelWidth = w }
+        }
         #endif
         // A session switch shows or hides the panel at once: sliding it shut on the way to a session
         // without files made switching feel slow. The panel's own button still slides it.
@@ -108,15 +128,27 @@ struct SplitRoot<Session: View, Panel: View>: View {
         .onChange(of: openFiles != nil && panelStepsAside, initial: true) { _, aside in window.panelAside = aside }
         #endif
         .onChange(of: panelContent) { old, new in
-            // Pins or the screen opened over files: the sidebar makes room as for a panel opening.
+            // Pins or the screen opened over files: a tiled sidebar makes room as for a panel opening.
             guard isRegularWidth, old != nil, new != nil, old != new, window.columns != .detailOnly,
                   windowWidth < ColumnLayout.sidebarTuckBreakpoint else { return }
+            #if os(iOS)
+            if sidebarOverlays {
+                withAnimation(Motion.gentle) { window.columns = .detailOnly }
+                return
+            }
+            #endif
             sidebarTuckedAway = true
             withAnimation(Motion.gentle) { window.columns = .detailOnly }
         }
         .onChange(of: openFiles != nil) { _, open in
             guard isRegularWidth else { return }
             if open, window.columns != .detailOnly, windowWidth < ColumnLayout.sidebarTuckBreakpoint {
+                #if os(iOS)
+                if sidebarOverlays {
+                    withAnimation(Motion.gentle) { window.columns = .detailOnly }
+                    return
+                }
+                #endif
                 sidebarTuckedAway = true
                 withAnimation(Motion.gentle) { window.columns = .detailOnly }
             } else if !open, sidebarTuckedAway {
@@ -124,8 +156,24 @@ struct SplitRoot<Session: View, Panel: View>: View {
                 withAnimation(Motion.gentle) { window.columns = .all }
             }
         }
-        .onChange(of: window.selectedID, initial: true) { _, id in
-            if id == nil { withAnimation(Motion.quick) { window.columns = .all } }
+        .onChange(of: window.columns) { _, columns in
+            if columns != .detailOnly {
+                sidebarTuckedAway = false
+                #if os(iOS)
+                Keyboard.dismiss()
+                #endif
+            }
+        }
+        .onChange(of: window.selectedID, initial: true) { old, id in
+            if id == nil {
+                withAnimation(Motion.gentle) { window.columns = .all }
+                return
+            }
+            #if os(iOS)
+            if old != id, sidebarOverlays, window.columns != .detailOnly {
+                withAnimation(Motion.gentle) { window.columns = .detailOnly }
+            }
+            #endif
         }
     }
 
@@ -137,8 +185,7 @@ struct SplitRoot<Session: View, Panel: View>: View {
     private var panelMinWidth: CGFloat { showsPins ? ColumnLayout.pinsMinWidth : ColumnLayout.panelMinWidth }
 
     /// A window too narrow for the sidebar, the session and the panel at once: while the sidebar
-    /// shows, the panel steps aside, and it comes back when the sidebar goes. Three columns
-    /// squeezed the session to a strip, its text cut off and its toolbar over the sidebar's.
+    /// shows, the panel steps aside so the split view owns the full width for the overlay or tile.
     private var panelStepsAside: Bool {
         #if os(iOS)
         window.columns != .detailOnly && windowWidth < ColumnLayout.sidebarTuckBreakpoint
@@ -154,9 +201,30 @@ struct SplitRoot<Session: View, Panel: View>: View {
         }
     }
 
-    /// The widest the panel drags to: the session keeps its least width beside it.
+    /// Width available to the session + trailing panel pair (excluding a tiled sidebar).
+    private var availableSplitWidth: CGFloat {
+        #if os(iOS)
+        let tiled = window.columns != .detailOnly && !sidebarOverlays
+        return tiled ? max(windowWidth - CGFloat(sidebarWidth), 0) : windowWidth
+        #else
+        return windowWidth
+        #endif
+    }
+
+    /// The widest the panel drags to: the session keeps its least width beside it, while always
+    /// allowing an exact 50/50 split when the window fits both halves.
     private var panelWidthLimit: CGFloat {
-        Swift.max(Swift.min(ColumnLayout.panelMaxWidth, windowWidth - ColumnLayout.detailMinWidth), ColumnLayout.panelMinWidth)
+        let maxForDetail = windowWidth - ColumnLayout.detailMinWidth
+        let half = (availableSplitWidth / 2).rounded()
+        return Swift.max(Swift.min(ColumnLayout.panelMaxWidth, Swift.max(maxForDetail, half)), ColumnLayout.panelMinWidth)
+    }
+
+    /// Half of the session + panel area, clamped to valid panel bounds for a double-tap equal split.
+    static func equalSplitWidth(windowWidth: CGFloat, sidebarWidth: CGFloat, sidebarTiled: Bool,
+                                minWidth: CGFloat, maxWidth: CGFloat) -> CGFloat {
+        let available = sidebarTiled ? max(windowWidth - sidebarWidth, 0) : windowWidth
+        let half = (available / 2).rounded()
+        return min(max(half, minWidth), max(maxWidth, minWidth))
     }
 
     private var inspectorShown: Binding<Bool> {
@@ -167,20 +235,36 @@ struct SplitRoot<Session: View, Panel: View>: View {
 
     private var sessionList: some View {
         SessionListView()
+            .environment(\.sidebarVisible, window.columns != .detailOnly)
             .navigationSplitViewColumnWidth(min: ColumnLayout.sidebarMinWidth, ideal: ColumnLayout.sidebarIdealWidth, max: ColumnLayout.sidebarMaxWidth)
             #if os(iOS)
-            .sidebarWidth(min: ColumnLayout.sidebarMinWidth, ideal: CGFloat(sidebarWidth), max: ColumnLayout.sidebarMaxWidth)
+            .environment(\.dismissOverlaySidebar, sidebarOverlays ? {
+                withAnimation(Motion.gentle) { window.columns = .detailOnly }
+            } : nil)
             .overlay(alignment: .trailing) {
-                if isRegularWidth {
+                if isRegularWidth && !sidebarOverlays {
                     ColumnResizeHandle(edge: .trailing, width: CGFloat(sidebarWidth),
-                                       dragging: { sidebarDragWidth = $0 }, ended: sidebarDragEnded)
+                                       dragging: { sidebarDragWidth = $0 },
+                                       ended: sidebarDragEnded,
+                                       cancelled: { sidebarDragWidth = nil })
                 }
             }
-            .toolbar(removing: .sidebarToggle)
             #endif
     }
 
     #if os(iOS)
+    /// Duo (any orientation) and narrower iPad windows (portrait, Split View) always float
+    /// the sidebar as an overlay; wide iPad landscape uses `.automatic` (tiles on button tap
+    /// and floats interactively on edge swipe).
+    private var sidebarOverlays: Bool {
+        Self.shouldOverlaySidebar(windowWidth: windowWidth, onRail: window.onRail)
+    }
+
+    static func shouldOverlaySidebar(windowWidth: CGFloat, onRail: Bool) -> Bool {
+        if onRail { return true }
+        return windowWidth > 0 && windowWidth < ColumnLayout.sidebarOverlayBreakpoint
+    }
+
     private func sidebarDragEnded(_ w: CGFloat) {
         sidebarDragWidth = nil
         if let landing = SidebarResize.landing(w) {
@@ -188,6 +272,25 @@ struct SplitRoot<Session: View, Panel: View>: View {
         } else {
             withAnimation(Motion.gentle) { window.columns = .detailOnly }
         }
+    }
+
+    private func snapPanelToCenter() {
+        guard windowWidth > 0 else { return }
+        let centered = Self.equalSplitWidth(
+            windowWidth: windowWidth,
+            sidebarWidth: CGFloat(sidebarWidth),
+            sidebarTiled: window.columns != .detailOnly && !sidebarOverlays,
+            minWidth: panelMinWidth,
+            maxWidth: panelWidthLimit
+        )
+        // Snap directly without animating layout width so the conversation never reflows every frame.
+        if showsPins {
+            pinsWidth = centered
+        } else {
+            panelOpenWidth = centered
+            if let id = openFiles { PanelWidth.note(Int(centered.rounded()), for: id) }
+        }
+        Haptics.selection()
     }
     #endif
 }

@@ -40,4 +40,101 @@ struct ClaudeTrustCheckTests {
         #expect(prompt.question == "Pick one?")
         #expect(prompt.context.isEmpty)
     }
+
+    @Test func cursorOnChatAboutThisUnderRuleStillParsesSurvey() throws {
+        let screen = [
+            "────────────────────────────────────────────────────────────",
+            " ←  ☐ Migration  ☐ Default  ✔ Submit  →",
+            "",
+            "Should the migration copy each browser's saved theme?",
+            "",
+            "  1. Copy it (Recommended)",
+            "     The theme carries over.",
+            "  2. Start from System",
+            "  3. Type something.",
+            "────────────────────────────────────────────────────────────",
+            "❯ 4. Chat about this",
+            "",
+            "Enter to select · ↑/↓ to navigate · Esc to cancel",
+        ]
+        let prompt = try #require(ClaudeScreen.prompt(in: screen))
+        #expect(prompt.inForm)
+        #expect(prompt.selected == 3)
+        #expect(prompt.options.count == 4)
+        #expect(prompt.options[2].isFreeText)
+        #expect(!prompt.options[3].isFreeText)
+    }
+
+    @Test func multiSelectMarksCheckboxTypeSomethingWithoutMarkingSubmit() throws {
+        let screen = [
+            "────────────────────────────────────────────────────────────",
+            " ☐ Scope  ☐ Rollout  ✔ Submit",
+            "",
+            "Which platforms should ship first?",
+            "",
+            "❯ 1. [ ] iPhone",
+            "   Runs on iOS 26.",
+            "  2. [ ] Mac",
+            "  3. [ ] Type something.",
+            "  4. Next",
+            "────────────────────────────────────────────────────────────",
+            "  5. Chat about this",
+            "",
+            "Enter to select · ↑/↓ to navigate · Esc to cancel",
+        ]
+        let prompt = try #require(ClaudeScreen.prompt(in: screen))
+        #expect(prompt.inForm)
+        #expect(prompt.isMultiSelect)
+        #expect(prompt.options.count == 5)
+        #expect(prompt.options[0].detail == "Runs on iOS 26.")
+        #expect(prompt.options[2].isFreeText)
+        #expect(prompt.options[2].typed == nil)
+        #expect(!prompt.options[3].isFreeText)
+        #expect(!prompt.options[4].isFreeText)
+    }
+
+    @Test func typedFreeTextBeforeChatAboutThisWithExtraOption() throws {
+        let screen = [
+            "────────────────────────────────────────────────────────────",
+            "Which database should store drafts?",
+            "",
+            "❯ 1. SQLite",
+            "  2. JSON files",
+            "  3. Core Data",
+            "────────────────────────────────────────────────────────────",
+            "  4. Chat about this",
+            "  5. Skip interview and plan immediately",
+            "",
+            "Enter to select · ↑/↓ to navigate · Esc to cancel",
+        ]
+        let prompt = try #require(ClaudeScreen.prompt(in: screen))
+        #expect(prompt.options.count == 5)
+        #expect(prompt.options[2].isFreeText)
+        #expect(prompt.options[2].typed == "Core Data")
+        #expect(!prompt.options[3].isFreeText)
+        #expect(!prompt.options[4].isFreeText)
+    }
+
+    @Test func reviewScreenKeepsInFormAndCanGoBackAcrossBlankLines() throws {
+        let screen = [
+            "────────────────────────────────────────────────────────────",
+            " ←  ☒ Migration  ☒ Default  ✔ Submit  →",
+            "",
+            "Review your answers",
+            "",
+            "● Should the migration copy each browser's saved theme?",
+            "  → Copy it",
+            "",
+            "❯ 1. Submit answers",
+            "  2. Cancel",
+            "",
+            "Enter to select · ↑/↓ to navigate · Esc to cancel",
+        ]
+        let prompt = try #require(ClaudeScreen.prompt(in: screen))
+        #expect(prompt.inForm)
+        #expect(prompt.canGoBack)
+        #expect(prompt.isReview)
+        #expect(prompt.answers.count == 1)
+        #expect(!prompt.options.contains { $0.isFreeText })
+    }
 }

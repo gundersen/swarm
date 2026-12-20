@@ -67,6 +67,15 @@ actor ConnectionPool {
             }
             do {
                 return try await runOnce(line, on: host, timeout: timeout)
+            } catch let again as Refused {
+                // Refused twice: the host still counts channels closed here whose commands hang,
+                // and only a new connection starts without them.
+                await connection(for: host).replace(again.client)
+                do {
+                    return try await runOnce(line, on: host, timeout: timeout)
+                } catch {
+                    throw mapped(error, host: host)
+                }
             } catch {
                 throw mapped(error, host: host)
             }
@@ -99,6 +108,8 @@ actor ConnectionPool {
             output = try await client.executeFollowingCommand(RemoteBody.script(stream.script).shellLine)
         } catch {
             hold.release()
+            // The stream tries again on its own, on a new connection if the host refuses this one.
+            if Self.refused(error) { await connection.replace(ObjectIdentifier(client)) }
             throw SwarmError.from(error, host: host)
         }
         let silence = stream.silence
@@ -157,7 +168,12 @@ actor ConnectionPool {
         }
         defer { budget.release() }
         let waited = Double((ContinuousClock.now - start).components.seconds)
-        let buffer = try await withTimeout(max(1, timeout - waited)) { try await client.executeCommand(command) }
+        let buffer: ByteBuffer
+        do {
+            buffer = try await withTimeout(max(1, timeout - waited)) { try await client.executeCommand(command) }
+        } catch where Self.refused(error) {
+            throw Refused(client: ObjectIdentifier(client), underlying: error)
+        }
         return Self.droppingExitCodes(String(buffer: buffer))
     }
 
@@ -179,7 +195,7 @@ actor ConnectionPool {
     }
 
     private static func refused(_ error: Error) -> Bool {
-        (error as? NIOSSHError)?.type == .channelSetupRejected
+        error is Refused || (error as? NIOSSHError)?.type == .channelSetupRejected
     }
 
     /// The host's one SFTP channel, shared by every file request.
@@ -269,6 +285,7 @@ enum SwarmError: LocalizedError {
     static func from(_ error: Error, host: Host) -> SwarmError {
         if let e = error as? SwarmError { return e }
         if let e = error as? NotStarted { return from(e.underlying, host: host) }
+        if let e = error as? Refused { return from(e.underlying, host: host) }
         if error is TimeoutError || error is SSHClient.ChannelClosed { return .unreachable(host.name) }
         if error is InvalidHostKey || error is HostKeyMismatch { return .hostKeyChanged(host.name) }
         // Citadel fails a command that printed anything on stderr, whatever its exit status.
@@ -315,6 +332,8 @@ struct HostKeyMismatch: Error {}
 struct TimeoutError: Error {}
 /// Wraps a failure from before a command was sent, so `run` knows a retry is safe.
 private struct NotStarted: Error { let underlying: Error }
+/// The host refused a command's channel on the connection `client`, so the command never ran.
+private struct Refused: Error { let client: ObjectIdentifier; let underlying: Error }
 
 /// Runs `operation`, cancelling it and throwing `TimeoutError` after `seconds`. Returns on time
 /// even when the operation ignores cancellation. A result that comes after the caller has gone

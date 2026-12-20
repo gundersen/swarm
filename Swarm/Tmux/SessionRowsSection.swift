@@ -22,13 +22,13 @@ struct SessionRowsSection: View {
             let items = sidebar.items
             let collapsed = model.sessions.collapsedGroups
             let list = SidebarEntries(items: items, shells: model.shells, collapsed: collapsed)
-            ForEach(list.entries) { entry in
-                switch entry {
+            ForEach(list.rows) { drawn in
+                switch drawn.entry {
                 case .shell(let shell):
-                    shellRow(shell, card: list.cards[shell.id])
+                    shellRow(shell, card: drawn.card)
                 case .item(.session(let s, _)):
                     if let row = sidebar.rows[s.id] {
-                        sessionRow(row, card: list.cards[s.id], shortcut: sidebar.shortcuts[s.id])
+                        sessionRow(row, card: drawn.card, shortcut: sidebar.shortcuts[s.id])
                     }
                 case .item(.group(let name, let members)):
                     SessionGroupRow(name: name, members: members, collapsed: collapsed.contains(name), minHeight: minRowHeight,
@@ -37,11 +37,16 @@ struct SessionRowsSection: View {
                         .listRowBackground(GroupHeaderCard(name: name, targeted: dropTarget == name))
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: 0, leading: Space.xs, bottom: 0, trailing: Space.xs))
-                        .contextMenu {
+                        .sidebarContextMenu(model: model, window: window) {
                             Button("Rename Group…", systemImage: "pencil") { dialogs.renameGroup(name) }
                             Button("Ungroup", systemImage: "folder.badge.minus") {
                                 withAnimation(Motion.gentle) { model.sessions.ungroup(name) }
                             }
+                        } preview: {
+                            SessionGroupRow(name: name, members: members, collapsed: collapsed.contains(name),
+                                            minHeight: minRowHeight, dropTarget: .constant(nil))
+                                .frame(width: 280, alignment: .leading)
+                                .background(Theme.sidebarGroup)
                         }
                 }
             }
@@ -72,11 +77,24 @@ struct SessionRowsSection: View {
             model.updateShell(shell.id) { $0.place = AppShell.Place(after: above?.id, group: group) }
             return
         }
+        // Shells the row lands above move under it, or they'd stay above: a shell hangs under
+        // the row above it, and one at the very top sits above every session.
+        let landsAbove = list.shells(at: destination, movingFrom: from)
         if case .item(.session) = moving {
             let above = from > 0 ? entries[from - 1].id : nil
             for case .shell(let s) in entries where s.place?.after == moving.id {
                 model.updateShell(s.id) { $0.place?.after = above }
             }
+        }
+        // Under a group, a shell goes below its last row, outside the group.
+        var anchor = moving.id
+        var underGroup = false
+        if case .item(.group(let name, let members)) = moving {
+            if !collapsed.contains(name), let last = members.last { anchor = last.id }
+            underGroup = true
+        }
+        for s in landsAbove {
+            model.updateShell(s.id) { $0.place = AppShell.Place(after: anchor, group: underGroup ? nil : $0.place?.group) }
         }
         let isItem: (SidebarEntry) -> Bool = { if case .item = $0 { true } else { false } }
         let itemFrom = entries[..<from].filter(isItem).count
@@ -102,19 +120,24 @@ struct SessionRowsSection: View {
                 Button(role: .destructive) { model.closeShell(shell.id) } label: { Label("Close", systemImage: "xmark") }
                     .tint(Theme.destructive)
             }
-            .contextMenu {
+            .sidebarContextMenu(model: model, window: window) {
                 OpenInNewWindowButton(id: shell.id)
                 Button("Tag…", systemImage: shell.icon ?? "tag") { dialogs.choosingShellIcon = shell }
                 Divider()
                 Button("Close Shell", systemImage: "xmark", role: .destructive) { model.closeShell(shell.id) }
                     .tint(Theme.destructive)
+            } preview: {
+                ShellRow(shell: shell)
+                    .fixedInk(colorScheme)
+                    .frame(width: 280, alignment: .leading)
+                    .background(selected ? Theme.sidebarSelected : Theme.elevated)
             }
     }
 
     private func sessionRow(_ row: Sidebar.Row, card: GroupCardSlice.Piece?, shortcut: Int?) -> some View {
         let s = row.session
         let selected = window.selectedID == s.id
-        return SessionRow(session: s, isOpen: model.terminals.existing(s.id) != nil,
+        return SessionRow(session: s,
                           isUnread: !selected && row.unread, isSelected: selected,
                           tag: row.tag, icon: row.icon, lastActive: row.lastActive, machineSymbol: row.machineSymbol,
                           shortcut: shortcut,
@@ -139,6 +162,47 @@ struct SessionRowsSection: View {
                 Button { dialogs.rename(s) } label: { Label("Rename", systemImage: "pencil") }
                     .tint(Theme.neutral)
             }
-            .contextMenu { SessionRowMenu(row: row, groupNames: sidebar.groupNames, dialogs: dialogs) }
+            .sidebarContextMenu(model: model, window: window) {
+                SessionRowMenu(row: row, groupNames: sidebar.groupNames, dialogs: dialogs)
+            } preview: {
+                SessionRow(session: s,
+                           isUnread: !selected && row.unread, isSelected: selected,
+                           tag: row.tag, icon: row.icon, lastActive: row.lastActive, machineSymbol: row.machineSymbol,
+                           shortcut: nil)
+                    .fixedInk(colorScheme)
+                    .frame(width: 280, alignment: .leading)
+                    .background(selected ? Theme.sidebarSelected : Theme.elevated)
+            }
+    }
+}
+
+private extension View {
+    /// Attaches a sidebar row's context menu, injecting `AppModel` and `WindowState` into both the
+    /// menu and the iOS/iPadOS preview hosting controller (which does not always inherit Observable
+    /// environment values from a `List` cell).
+    @ViewBuilder
+    func sidebarContextMenu<MenuContent: View, PreviewContent: View>(
+        model: AppModel,
+        window: WindowState,
+        @ViewBuilder menuItems: () -> MenuContent,
+        @ViewBuilder preview: () -> PreviewContent
+    ) -> some View {
+        #if os(iOS)
+        contextMenu {
+            menuItems()
+                .environment(model)
+                .environment(window)
+        } preview: {
+            preview()
+                .environment(model)
+                .environment(window)
+        }
+        #else
+        contextMenu {
+            menuItems()
+                .environment(model)
+                .environment(window)
+        }
+        #endif
     }
 }

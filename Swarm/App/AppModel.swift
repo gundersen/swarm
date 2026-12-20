@@ -1,5 +1,6 @@
 import SwiftUI
 import Observation
+import os
 
 @MainActor
 @Observable
@@ -33,6 +34,8 @@ final class AppModel {
     private(set) var keyWindow: WindowState?
     /// Opens a window for a session, or brings forward the window that shows it; set by the first window.
     @ObservationIgnored var openWindowAction: ((String) -> Void)?
+    /// Opens a standalone file window from the root window's `openWindow` environment (reliable even from inside iOS sheets).
+    @ObservationIgnored var openFileWindowAction: ((FileWindowTarget) -> Void)?
 
     /// A selection made before any window opened, such as at launch, for the first window.
     @ObservationIgnored private var pendingSelection: String?
@@ -63,7 +66,10 @@ final class AppModel {
 
     /// A window's session changed: other devices follow it, and the phone pushes for the rest.
     func selectionChanged(in window: WindowState) {
-        if let id = window.selectedID { opened(id) }
+        if let id = window.selectedID {
+            opened(id)
+            returnHome(id)
+        }
         #if os(iOS)
         if window === keyWindow { reportFocus() }
         #endif
@@ -160,9 +166,8 @@ final class AppModel {
     private var conversations: [String: Conversation] = [:]
     /// Their ids, the most recently opened last.
     private var conversationOrder: [String] = []
-    /// How many conversations stay in memory besides the ones a window shows. All of them were
-    /// kept, each with its whole history, and the app slowed the longer it ran.
-    private static let keptConversations = 4
+    /// How many conversations stay in memory besides the ones a window shows.
+    private static let keptConversations = 8
 
     /// Creates a session's terminal and conversation before the view draws them, since
     /// creating observed objects during a SwiftUI update is a mutation mid-update.
@@ -201,6 +206,16 @@ final class AppModel {
         conversations[session.id] = made
         return made
     }
+    /// Pauses active conversation streams while iOS suspends the app.
+    func pauseConversations() {
+        for c in conversations.values { c.pause() }
+    }
+
+    /// Resumes conversations that still have visible views after returning to the foreground.
+    func resumeConversations() {
+        for c in conversations.values { c.resume() }
+    }
+
     /// Lets go of conversations opened longest ago, keeping every one a window shows.
     private func trimConversations() {
         let shown = Set(windows.compactMap(\.selectedID))
@@ -210,6 +225,30 @@ final class AppModel {
             conversations[id] = nil
         }
         conversationOrder.removeAll { old.contains($0) }
+    }
+
+    /// When each session's terminal was last switched back to its own conversation.
+    @ObservationIgnored private var homeReturns: [String: Date] = [:]
+
+    /// Has an agy session's terminal open the conversation the session started with again,
+    /// when Agent View opened another there since: the session is its conversation. Not while
+    /// the agent asks something, and at most every half minute.
+    func returnHome(_ id: String) {
+        guard let session = session(id: id), let run = session.run, run.awayFromHome,
+              let title = run.homeTitle, session.screen.prompt == nil, session.screen.signIn == nil,
+              Date.now.timeIntervalSince(homeReturns[id] ?? .distantPast) > 30,
+              let host = hosts.host(named: session.host),
+              let script = session.agent?.transcripts?.openConversationScript(titled: title, in: TmuxCommand(session))
+        else { return }
+        homeReturns[id] = .now
+        Task {
+            do {
+                try await ConnectionPool.shared.run(RemoteCommand<Void>(.script(script), timeout: RemoteTimeout.standard, retry: .unsent), on: host)
+                await existingConversation(for: session)?.terminalSwitched()
+            } catch {
+                Logger.conversation.notice("\(id, privacy: .public): back to its own conversation failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     enum WorkspaceMode { case conversation, terminal }
@@ -274,6 +313,9 @@ final class AppModel {
             UserDefaults.standard.removeObject(forKey: DefaultsKey.draft(sessionID: id))
             UserDefaults.standard.removeObject(forKey: DefaultsKey.sentDraft(sessionID: id))
         }
+        sessions.onRename = { [weak self] old, new in
+            self?.migrateSession(from: old, to: new)
+        }
         #if os(iOS)
         sessions.onPublish = { [weak self] store in
             Alerts.shared.update(store.sessions)
@@ -305,26 +347,30 @@ final class AppModel {
 
     /// The live terminal for an id, opening one if needed.
     func terminal(for id: String) -> TerminalSession? {
-        if let open = terminals.existing(id) { return open }
-        guard let tmuxSession = session(id: id), let host = hosts.host(named: tmuxSession.host) else { return nil }
+        guard let tmuxSession = session(id: id), let host = hosts.host(named: tmuxSession.host) else { return terminals.existing(id) }
         return terminals.terminal(for: tmuxSession, host: host, fontSize: prefs.fontSize)
     }
 
     /// Starts or attaches a tmux session, running `agent` in it if given, and making the folder first with `createFolder`.
     /// `origin` is the session it was started from, whose group it joins.
-    func startSession(name: String, directory: String?, agent: (any AgentPlugin)? = nil, createFolder: Bool = false,
-                      from origin: String? = nil, host: Host) {
-        startSession(name: name, directory: directory, run: agent?.command, createFolder: createFolder, from: origin, host: host)
-    }
-
-    /// Starts or attaches a tmux session, typing `run` into its shell when it's new.
-    /// Without `sanitizing`, the name is used as given: a name tmux already took, such as one with a space.
-    func startSession(name: String, directory: String?, run: String?, createFolder: Bool = false,
-                      from origin: String? = nil, sanitizing: Bool = true, host: Host) {
-        let clean = sanitizing ? SessionStore.sanitize(name) : name
+    func startSession(name: String, directory: String?, agent: (any AgentPlugin)? = nil, model: String? = nil,
+                      createFolder: Bool = false, installIfMissing: Bool = false, from origin: String? = nil,
+                      host: Host) {
+        let clean = SessionStore.sanitize(name)
         guard !clean.isEmpty else { return }
+        // A session by this name still being closed: start the new one once it's gone, or
+        // this one would attach to it and end with it.
+        if let closing = closing[TmuxSession.id(host: host.name, socket: nil, name: clean)] {
+            Task {
+                await closing.value
+                startSession(name: clean, directory: directory, agent: agent, model: model, createFolder: createFolder,
+                             installIfMissing: installIfMissing, from: origin, host: host)
+            }
+            return
+        }
         let existing = sessions.sessions.contains { $0.host == host.name && $0.socket == nil && $0.name == clean }
         if !existing { discardState(for: TmuxSession.id(host: host.name, socket: nil, name: clean)) }
+        let run = agent?.launchCommand(named: clean, model: model, installIfMissing: !existing && installIfMissing)
         let (_, id) = terminals.newSession(name: clean, directory: directory, run: run,
                                            createFolder: createFolder && !existing,
                                            host: host, fontSize: prefs.fontSize)
@@ -334,16 +380,45 @@ final class AppModel {
             sessions.marks.shareStart(of: id, from: origin, at: now)
         }
         selectedID = id
+        isSessionDrawerOpen = false
         Task {
             try? await Task.sleep(for: Timing.newSessionListDelay)
             await sessions.refresh()
         }
+        if !existing, let agent {
+            if installIfMissing {
+                Task { await refreshInstallsOnceStarted(of: id, agent: agent, host: host) }
+            }
+            if let rename = agent.renameCommand {
+                Task { await nameConversation(of: id, after: agent, with: rename, host: host) }
+            }
+        }
     }
 
-    /// Starts the session ended last again, in its folder, with its agent on the same conversation.
-    func reopenClosedSession() {
-        guard let closed = closedSessions.pop(), let host = hosts.host(named: closed.host) else { return }
-        startSession(name: closed.name, directory: closed.path, run: closed.run, sanitizing: false, host: host)
+    /// Updates cached installed agents on `host` once an auto-installed agent is seen running.
+    private func refreshInstallsOnceStarted(of id: String, agent: any AgentPlugin, host: Host) async {
+        for _ in 0..<45 {
+            try? await Task.sleep(for: .seconds(2))
+            if sessions.sessions.contains(where: { $0.id == id && $0.agent?.kind == agent.kind }) {
+                _ = await AgentInstalls.find(on: host)
+                return
+            }
+        }
+    }
+
+    /// Names a new agent's conversation after its session with `rename`, once the agent shows an
+    /// idle input box: before that, a folder trust check or sign-in would take the keys. Gives up
+    /// after a minute, or when the session runs something else.
+    private func nameConversation(of id: String, after agent: any AgentPlugin, with rename: String, host: Host) async {
+        for _ in 0..<30 {
+            try? await Task.sleep(for: .seconds(2))
+            guard let s = sessions.sessions.first(where: { $0.id == id }) else { continue }
+            guard s.agent?.kind == agent.kind else { continue }
+            guard s.state == .idle, s.screen.prompt == nil, s.screen.signIn == nil, s.run != nil else { continue }
+            let input = PaneInput(host: host, tmux: TmuxCommand(s), source: agent.transcripts ?? ClaudeTranscripts())
+            try? await input.send("\(rename) \(s.name)", isCommand: true)
+            return
+        }
     }
 
     /// Shells outside tmux, oldest first. Not saved: they end with the app.
@@ -376,46 +451,59 @@ final class AppModel {
         for window in windows where window.selectedID == id { window.selectedID = nil }
     }
 
-    /// Sessions ended in this run of the app, for Reopen Closed Session.
-    private(set) var closedSessions = ClosedSessions()
-
     func endSession(_ s: TmuxSession) {
-        let closed = ClosedSession(s)
         terminals.close(s.id)
         discardState(for: s.id)
         for window in windows where window.selectedID == s.id { window.selectedID = nil }
+        let id = s.id
+        let task = Task { _ = try? await sessions.kill(s) }
+        closing[id] = task
         Task {
-            // Reopenable only once the session is gone: before that, reopening attached to the old
-            // session, which the kill then ended. After a kill that failed or timed out, only if the
-            // refreshed list no longer shows it.
-            do { try await sessions.kill(s) } catch { await sessions.refresh() }
-            guard let closed, !sessions.sessions.contains(where: { $0.host == s.host && $0.name == s.name })
-            else { return }
-            closedSessions.push(closed)
+            await task.value
+            if closing[id] == task { closing[id] = nil }
         }
     }
+
+    /// Sessions being closed on their machines, by id.
+    @ObservationIgnored private var closing: [String: Task<Void, Never>] = [:]
 
     /// Drops everything kept for a session, so a new one by the same name starts clean.
     func discardState(for id: String) {
         conversations[id]?.end()
         conversations[id] = nil
-        ComposerAttachmentStore.shared.discard(id)
         files.discardState(for: id)
         chosenModes[id] = nil
         screenInPanel[id] = nil
         pinsInPanel.remove(id)
+        prefs.setTerminalAppearance(.matchApp, for: id)
     }
 
     func rename(_ s: TmuxSession, to name: String) {
         Task {
-            try? await sessions.rename(s, to: name)
-            let newID = TmuxSession.id(host: s.host, socket: s.socket, name: SessionStore.sanitize(name))
-            let showing = windows.filter { $0.selectedID == s.id }
-            if !showing.isEmpty, sessions.sessions.contains(where: { $0.id == newID }) {
-                terminals.close(s.id)
-                for window in showing { window.selectedID = newID }
-            }
+            guard let newID = try? await sessions.rename(s, to: name) else { return }
+            migrateSession(from: s.id, to: newID)
         }
+    }
+
+    /// Moves open windows and per-session state from a renamed session's old id to its new one,
+    /// switching selection before closing the old terminal so the view never flashes Detached.
+    func migrateSession(from oldID: String, to newID: String) {
+        guard oldID != newID else { return }
+        if let mode = chosenModes.removeValue(forKey: oldID) { chosenModes[newID] = mode }
+        if let host = screenInPanel.removeValue(forKey: oldID) { screenInPanel[newID] = host }
+        if pinsInPanel.remove(oldID) != nil { pinsInPanel.insert(newID) }
+        let termAppearance = prefs.terminalAppearanceOverride(for: oldID)
+        if termAppearance != .matchApp {
+            prefs.setTerminalAppearance(.matchApp, for: oldID)
+            prefs.setTerminalAppearance(termAppearance, for: newID)
+        }
+        for window in windows where window.selectedID == oldID { window.selectedID = newID }
+        terminals.close(oldID)
+        conversations[oldID]?.end()
+        conversations[oldID] = nil
+        conversationOrder.removeAll { $0 == oldID }
+        chromes[oldID] = nil
+        files.discardState(for: oldID)
     }
 
     var showHidden: Bool {

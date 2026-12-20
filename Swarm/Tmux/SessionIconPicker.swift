@@ -73,6 +73,7 @@ struct SessionIconPicker: View {
                 if current != nil {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Remove Icon", systemImage: "trash", role: .destructive) { pick(nil) }
+                            .tint(Theme.destructive)
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {

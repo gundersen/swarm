@@ -69,4 +69,33 @@ struct SidebarEntriesTests {
         let list = SidebarEntries(items: items, shells: [Self.shell("sh", after: "mini//c", group: "G")], collapsed: ["G"])
         #expect(Self.names(list) == ["a", "[G]", "d"])
     }
+
+    @Test func aRowDroppedAtTheTopLandsAboveTheShellThere() {
+        let list = SidebarEntries(items: Self.items, shells: [Self.shell("sh")], collapsed: [])
+        // sh, a, [G], b, c, d: a dropped at the top.
+        #expect(list.shells(at: 0, movingFrom: 1).map(\.name) == ["sh"])
+    }
+
+    @Test func aRowDroppedAboveAShellUnderAnotherRowLandsAboveIt() {
+        let shells = [Self.shell("sh", after: "mini//a"), Self.shell("sh2", after: "mini//a")]
+        let list = SidebarEntries(items: Self.items, shells: shells, collapsed: [])
+        #expect(Self.names(list).prefix(3) == ["a", "sh2", "sh"])
+        // d dropped right under a, above both shells.
+        #expect(Set(list.shells(at: 1, movingFrom: list.entries.count - 1).map(\.name)) == ["sh", "sh2"])
+        // Dropped between the shells, it lands above only the second.
+        #expect(list.shells(at: 2, movingFrom: list.entries.count - 1).count == 1)
+    }
+
+    @Test func aShellUnderAnotherShellMovesWithIt() {
+        let top = Self.shell("top")
+        let under = Self.shell("under", after: top.id)
+        let list = SidebarEntries(items: Self.items, shells: [top, under], collapsed: [])
+        #expect(Self.names(list).prefix(2) == ["top", "under"])
+        #expect(list.shells(at: 0, movingFrom: 2).map(\.name) == ["top"])
+    }
+
+    @Test func aRowDroppedAboveASessionLandsAboveNoShell() {
+        let list = SidebarEntries(items: Self.items, shells: [Self.shell("sh", after: "mini//d")], collapsed: [])
+        #expect(list.shells(at: 0, movingFrom: 4).isEmpty)
+    }
 }

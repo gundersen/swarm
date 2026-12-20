@@ -25,6 +25,9 @@ enum HostScan {
         var log: StateLog.SharedState?
         /// The `swarm` command or the host's name file is gone, so `HostProvisioner` installs again.
         var kitMissing: Bool
+        /// What tells this start of the machine from the last: Linux's boot id, or the Mac's boot
+        /// time. A new one means the machine restarted and its tmux sessions are gone.
+        var boot: String?
 
         /// Both parses, and the screen hashes, run where this is called, off the main actor: the
         /// output holds every session's screen and, on a first scan, the host's whole state log.
@@ -32,7 +35,17 @@ enum HostScan {
             sessions = HostScan.parse(out, host: host)
             log = readLog ? StateLog.parse(out, host: host) : nil
             kitMissing = out.hasPrefix("@K~|~") || out.contains("\n@K~|~")
+            boot = HostScan.boot(in: out)
         }
+    }
+
+    /// The `@B` line's boot, if the scan has one.
+    static func boot(in out: String) -> String? {
+        for line in out.split(separator: "\n") where line.hasPrefix("@B~|~") {
+            let boot = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            return boot.isEmpty ? nil : boot
+        }
+        return nil
     }
 
     // MARK: - One scan
@@ -104,7 +117,7 @@ enum HostScan {
       fp=$(fingerprint)
       [ "$fp" = "$fp_was" ] || { fp_was=$fp; changed=$now; }
       if [ $((now - changed)) -le 2 ] || [ $((now - full)) -ge \#(Pace.fullScan) ]; then
-        full=$now
+        if [ $((now - full)) -ge \#(Pace.fullScan) ]; then force_full=1; full=$now; else force_full=0; fi
         scan > "$tmp/out.new"
         if cmp -s "$tmp/out.new" "$tmp/out"; then rm -f "$tmp/out.new"; else mv -f "$tmp/out.new" "$tmp/out"; fresh=1; fi
       fi
@@ -138,6 +151,8 @@ enum HostScan {
         t() { perl -e 'alarm shift; exec @ARGV' 10 tmux "$@"; }
         tmp=$(mktemp -d "${TMPDIR:-/tmp}/swarm-scan.XXXXXX") || exit 1
         trap 'rm -rf "$tmp"' EXIT
+        # This start of the machine: Linux's boot id, else the Mac's boot time in seconds.
+        BOOT=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\).*/\1/p')
         # busybox ps takes no -a, -x or -p and lists every process; macOS ps needs -ax for that.
         procs() { ps -axo "$1" 2>/dev/null || ps -o "$1" 2>/dev/null; }
         # A pid's parent from the scan's process list, else from ps for one started since.
@@ -171,9 +186,11 @@ enum HostScan {
           done
         }
         scan() {
-          rm -f "$tmp"/list-* "$tmp"/session-*
+          rm -f "$tmp"/list-* "$tmp"/session-* "$tmp"/panes-*
+          mkdir -p "$tmp/cache"
           # Swarm's kit gone, such as after a cleanup of ~/.cache: the app puts it back.
           [ -x "$HOME/.cache/swarm/bin/swarm" ] && [ -e "$HOME/.local/state/swarm/host" ] || echo "@K~|~missing"
+          [ -n "$BOOT" ] && echo "@B~|~$BOOT"
           PS=$(procs pid=,ppid=,comm=)
           PANES=""
           k=0
@@ -188,15 +205,31 @@ enum HostScan {
                 name=${line%%"$S"*}
                 pid=${line##*"$S"}
                 rest=${line%"$S"*}
-                tail=$($T capture-pane -p -J -t "=$name:" 2>/dev/null | sed 's/[[:space:]]*$//' | awk '$0 != "" || !b { print } { b = $0 == "" }' | tail -n 50 | base64 | tr -d '\n')
                 dir=${rest##*"$S"}
-                branch=$(git -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null)
+                # Pull window_activity (4th field) to skip capture-pane when a session was quiet.
+                act=$(printf '%s\n' "$line" | awk -F'~\\|~' '{ print $4 }')
+                ck=$(printf '%s_%s' "$k" "$name" | tr -c 'A-Za-z0-9_' '_')
+                cf="$tmp/cache/$ck"
+                cact=""; cdir=""; tail=""; branch=""
+                if [ "${force_full:-1}" != 1 ] && [ -f "$cf" ]; then
+                  { IFS= read -r cact; IFS= read -r cdir; IFS= read -r branch; IFS= read -r tail; } < "$cf"
+                fi
+                if [ -z "$tail" ] || [ "$cact" != "$act" ]; then
+                  # Trailing spaces off in the C locale, where a no-break space isn't one: Claude's
+                  # input box is `❯` and one, which tells it from a message sent as a numbered list.
+                  tail=$($T capture-pane -p -J -t "=$name:" 2>/dev/null | LC_ALL=C sed 's/[[:space:]]*$//' | awk '$0 != "" || !b { print } { b = $0 == "" }' | tail -n 50 | base64 | tr -d '\n')
+                fi
+                if [ -z "$cdir" ] || [ "$cdir" != "$dir" ]; then
+                  branch=$(git -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null)
+                fi
+                printf '%s\n%s\n%s\n%s\n' "$act" "$dir" "$branch" "$tail" > "$cf.new" && mv -f "$cf.new" "$cf"
                 printf '%s%s%s%s%s%s%s%s%s\n' "$sock" "$S" "$rest" "$S" "$(busy_of "$pid")" "$S" "$tail" "$S" "$branch" > "$tmp/session-$k-$i"
               ) &
             done < "$tmp/list-$k"
-            $T list-panes -a -F "@P${S}${sock}${S}#{pane_id}${S}#{session_name}${S}#{pane_pid}${S}#{window_active}#{pane_active}" 2>/dev/null
+            $T list-panes -a -F "#{pane_id}${S}#{session_name}${S}#{pane_pid}${S}#{window_active}#{pane_active}${S}#{window_id}" 2>/dev/null > "$tmp/panes-$k"
+            awk -F'~\\|~' -v s="$S" -v sock="$sock" '{ printf "@P%s%s%s%s%s%s%s%s%s%s\n", s, sock, s, $1, s, $2, s, $3, s, $4 }' "$tmp/panes-$k"
             PANES="$PANES
-        $($T list-panes -a -F "#{pane_pid} #{session_name}:#{window_id}.#{pane_id}" 2>/dev/null)"
+        $(awk -F'~\\|~' '{ printf "%s %s:%s.%s\n", $3, $2, $5, $1 }' "$tmp/panes-$k")"
           done
           wait
           cat "$tmp"/session-* 2>/dev/null
@@ -243,8 +276,11 @@ enum HostScan {
 
     static func isoDate(_ s: String) -> Date? {
         guard !s.isEmpty else { return nil }
-        return (try? Date(s, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true)))
-            ?? (try? Date(s, strategy: .iso8601))
+        if s.contains(".") {
+            return (try? Date(s, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true)))
+                ?? (try? Date(s, strategy: .iso8601))
+        }
+        return try? Date(s, strategy: .iso8601)
     }
 
     /// Reads the scan's output into sessions, each joined to its live agent run.
@@ -269,10 +305,13 @@ enum HostScan {
                 guard let dot = tmux.lastIndex(of: "."), tmux[tmux.index(after: dot)...].hasPrefix("%") else { continue }
                 let pane = String(tmux[tmux.index(after: dot)...])
                 let regSession = tmux.firstIndex(of: ":").map { String(tmux[..<$0]) } ?? ""
-                agents.append((AgentRun(kind: AgentKind(f[1]), pid: pid, conversation: f[5], status: f[4], pane: pane,
+                let kind = Agents.kind(of: AgentKind(f[1]), provider: f.count > 11 ? f[11] : "")
+                agents.append((AgentRun(kind: kind, pid: pid, conversation: f[5], status: f[4], pane: pane,
                                         name: f[7].isEmpty ? nil : f[7], title: decodeTitle(f[8]),
                                         lastMessage: isoDate(f[9]),
-                                        lastReply: f.count > 10 ? decodeReply(f[10]) : nil),
+                                        lastReply: f.count > 10 && !f[10].isEmpty ? decodeReply(f[10]) : nil,
+                                        home: f.count > 12 && !f[12].isEmpty ? f[12] : nil,
+                                        homeTitle: f.count > 13 ? decodeTitle(f[13]) : nil),
                                Int(f[3]) ?? 0, regSession))
             default:
                 guard f.count >= 10, !f[1].isEmpty else { continue }
@@ -334,16 +373,40 @@ enum HostScan {
         func string(_ json: String) -> String? {
             try? JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed) as? String
         }
-        guard let text = string(body) ?? string(body + "\""),
-              let line = text.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty })
-        else { return nil }
-        let plain = line
-            .replacingOccurrences(of: #"^(#+|[-*]|\d+\.)\s+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: "**", with: "")
-            .replacingOccurrences(of: "`", with: "")
-            .trimmingCharacters(in: .whitespaces)
+        guard let text = string(body) ?? string(body + "\"") else { return nil }
+        let line = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { l in
+                !l.isEmpty
+                    && !l.hasPrefix("```")
+                    && !l.allSatisfy { "-_*─━=".contains($0) }
+            }
+        guard let line else { return nil }
+        let plain = Self.cleanPreview(line)
         return plain.isEmpty ? nil : plain
     }
+
+    /// Strips Markdown syntax (links including truncated tails, emphasis, headings, quotes, code ticks)
+    /// so sidebar previews read as plain prose.
+    static func cleanPreview(_ line: String) -> String {
+        var s = line
+        s = previewPrefix.replacing(in: s)
+        s = previewLink.replacing(in: s, with: "$1")
+        s = previewCutLink.replacing(in: s, with: "$1")
+        s = previewCutBracket.replacing(in: s, with: "$1")
+        s = s.replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "~~", with: "")
+            .replacingOccurrences(of: "`", with: "")
+        s = previewSpaces.replacing(in: s, with: " ")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static let previewPrefix = NSRegularExpression.fixed(#"^(?:>+\s*|#+\s+|[-*•]\s+|\d+\.\s+)+"#)
+    private static let previewLink = NSRegularExpression.fixed(#"!?\[([^\]]+)\]\([^)]+\)"#)
+    private static let previewCutLink = NSRegularExpression.fixed(#"!?\[([^\]]+)\]\([^)]*$"#)
+    private static let previewCutBracket = NSRegularExpression.fixed(#"!?\[([^\]]+)$"#)
+    private static let previewSpaces = NSRegularExpression.fixed(#"\s{2,}"#)
 
     /// A hash of the screen content the agent's plugin selects, or of the whole tail.
     /// FNV-1a, so it matches across devices and launches, unlike Swift's `Hasher`.

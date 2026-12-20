@@ -9,12 +9,22 @@ struct AgentScreen: Hashable, Codable, Sendable {
     var status: String?
     var prompt: AgentPrompt?
     var signIn: AgentSignIn?
+    /// A warning or error printed only to the agent's terminal, such as a quota or rate limit.
+    var notice: String?
+    /// Another of the agent's conversations waiting on you, off screen: "Execute Kernels In…:
+    /// Approve: Editing update_doc…", from the list agy's Agent View keeps beside the open one.
+    var waiting: String?
     /// Subagents running now, as the agent's footer lists them ("Reading the runtime · 4m 25s").
     var activeAgents: [String] = []
     /// How many tasks run in the background, by the agent's own count.
     var backgroundCount = 0
     /// The lines under the agent's input box, as it prints them: progress, subagents, background work.
     var footer: [String] = []
+    /// Queued messages shown above the input box (`▸ ...`), so relaunches and other devices see them.
+    var queued: [String] = []
+    /// What the input box shows, typed text or its placeholder, for an agent whose queue the app
+    /// takes back into the box: what's there is what must be erased. Nil when the plugin doesn't read it.
+    var input: String?
     /// How freely the agent acts, from its footer; nil when it doesn't say.
     var mode: AgentMode?
     /// The model and effort the footer shows, for agents without a status line.
@@ -89,6 +99,10 @@ struct AgentPrompt: Hashable, Codable, Sendable {
     var answers: [Answer] = []
     /// A number key only moves the cursor, as in Claude's questions with previews.
     var needsEnter = false
+    /// Whether Escape cancels the prompt; false for inline banners where Escape would interrupt the agent.
+    var canCancel = true
+    /// Whether the agent's normal input box is still open underneath this prompt (e.g. a subagent approval banner).
+    var allowsTyping = false
 
     struct Answer: Hashable, Codable, Sendable {
         var question: String
@@ -169,7 +183,10 @@ enum ScreenText {
             if let m = line.firstMatch(of: #/^(\d{1,2})\.\s+(.+)$/#) {
                 if first == nil { first = i }
                 if mark { marked = true; selected = options.count }
-                options.append(.init(key: String(m.output.1), label: String(m.output.2)))
+                let label = String(m.output.2)
+                var opt = AgentPrompt.Option(key: String(m.output.1), label: label)
+                opt.isFreeText = label == "Type something." || label == "Type something" || label == "Other" || label.hasPrefix("Write-in")
+                options.append(opt)
             } else if first != nil, !line.isEmpty {
                 let lower = line.lowercased()
                 if ["press enter", "enter to", "esc to", "to navigate"].contains(where: lower.contains) { break }
@@ -244,6 +261,36 @@ enum ScreenText {
             last = row
         }
         return URL(string: text)
+    }
+
+    /// The last non-empty block of `lines` when it starts with one of `prefixes`: prefix removed,
+    /// wrapped lines joined, and anything from a `dropping` marker (such as "Error ID:") onward omitted.
+    static func trailingNotice(in lines: [String], prefixes: [String], dropping: [String] = []) -> String? {
+        func isRule(_ s: String) -> Bool {
+            !s.isEmpty && s.unicodeScalars.allSatisfy { "─━═╌┄-".unicodeScalars.contains($0) }
+        }
+        let turnMarkers = ["● ", "○ ", "▸ ", "> ", "❯", "⏺ ", "└ ", "• "]
+        let trimmed = lines.map { $0.trimmingCharacters(in: .whitespaces) }
+        guard var i = trimmed.lastIndex(where: { !$0.isEmpty && !isRule($0) }) else { return nil }
+        var block: [String] = []
+        while i >= 0 {
+            let line = trimmed[i]
+            if line.isEmpty || isRule(line) { break }
+            if let prefix = prefixes.first(where: { line.hasPrefix($0) }) {
+                let first = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                if !first.isEmpty { block.insert(first, at: 0) }
+                if !dropping.isEmpty,
+                   let dropAt = block.firstIndex(where: { l in dropping.contains { l.lowercased().hasPrefix($0) } }) {
+                    block.removeSubrange(dropAt...)
+                }
+                let text = block.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+                return text.isEmpty ? nil : text
+            }
+            if turnMarkers.contains(where: { line.hasPrefix($0) }) { return nil }
+            block.insert(line, at: 0)
+            i -= 1
+        }
+        return nil
     }
 
     /// The text without styling codes or link markers (OSC 8, which wraps a link's label).

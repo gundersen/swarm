@@ -32,7 +32,7 @@ struct FilePane: View {
             }
         }
         .fillsCanvas()
-        .paneBar(title: doc.name, subtitle: doc.host.name, isRoot: isRoot, onClose: onClose) { FileWindowMenu(doc: doc) }
+        .paneBar(title: doc.name, subtitle: doc.host.name, isRoot: isRoot, hasOwnMenu: true, onClose: onClose) { FileWindowMenu(doc: doc) }
         .task(id: "\(doc.id) \(doc.version)") {
             if doc.data == nil { await doc.load() }
             guard let data = doc.data else { return }

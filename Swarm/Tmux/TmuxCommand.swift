@@ -81,8 +81,41 @@ struct TmuxCommand {
     }
 
     /// Attaches a terminal for as long as it's open, so plain tmux, never `tmuxWithTimeout`.
-    var attach: String {
-        "\(homebrewPATH) exec tmux -u \(flags)attach -t \(shellQuoted("=" + sessionName))"
+    var attach: String { Self.attach(name: sessionName, flags: flags) }
+
+    static func attach(name: String, flags: String = "") -> String {
+        "\(homebrewPATH) exec tmux -u \(flags)attach -t \(shellQuoted("=" + name))"
+    }
+
+    /// Starts sessions again after their machine restarted, unless a device already did for this
+    /// boot: each in its folder (the home folder when that's gone), typing its `run` into its
+    /// shell. One that runs already, such as one started by hand since, is left alone. Prints
+    /// an `@R~|~socket~|~name` line for each session it started.
+    static func startAgain(_ sessions: [(socket: String?, name: String, path: String, run: String?)], boot: String) -> String {
+        let lock = "\"$st/restored-\"\(shellQuoted(boot))"
+        var lines = [
+            "export \(homebrewPATH)",
+            "t() { \(tmuxWithTimeout) \"$@\"; }",
+            "st=\"$HOME/.local/state/swarm\"",
+            "mkdir -p \"$st\" && mkdir \(lock) 2>/dev/null || exit 0",
+            "for d in \"$st\"/restored-*; do [ \"$d\" = \(lock) ] || rmdir \"$d\" 2>/dev/null; done",
+            #"""
+            start() {
+              sock=$1 name=$2 dir=$3 run=$4
+              if [ -n "$sock" ]; then set -- -L "$sock"; else set --; fi
+              t "$@" has-session -t "=$name" 2>/dev/null && return
+              [ -d "$dir" ] || dir=$HOME
+              t "$@" new-session -d -s "$name" -c "$dir" || return
+              [ -n "$run" ] && t "$@" send-keys -t "=$name:" "$run" Enter
+              echo "@R~|~$sock~|~$name"
+            }
+            """#,
+        ]
+        for s in sessions {
+            lines.append("start \(shellQuoted(s.socket ?? "")) \(shellQuoted(s.name)) \(shellQuoted(s.path)) \(shellQuoted(s.run ?? ""))")
+        }
+        lines.append("true")
+        return lines.joined(separator: "\n")
     }
 
     /// Attaches if the name is taken, else creates the session and types `run` into its shell.

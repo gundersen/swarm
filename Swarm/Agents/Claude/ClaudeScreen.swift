@@ -37,6 +37,16 @@ enum ClaudeScreen {
         return AgentSignIn(message: message, command: "/login")
     }
 
+    /// A trailing terminal-only warning or API/limit error on an ⎿ or ⚠ line above the input box.
+    static func notice(in above: [String]) -> String? {
+        if let warning = ScreenText.trailingNotice(in: above, prefixes: ["⚠️ ", "⚠ "]) { return warning }
+        guard let line = ScreenText.trailingNotice(in: above, prefixes: ["⎿"]) else { return nil }
+        let lower = line.lowercased()
+        let errors = ["api error", "you've hit your limit", "you're out of", "credit balance",
+                      "rate limit", "usage limit", "quota", "overloaded", "error:"]
+        return errors.contains(where: lower.hasPrefix) ? line : nil
+    }
+
     /// A permission prompt or multiple-choice question. Not a menu when the input box
     /// shows below the choices (it hides while a menu is up), or without a cursor or "?".
     static func prompt(in screen: [String]) -> AgentPrompt? {
@@ -135,6 +145,10 @@ enum ClaudeScreen {
         }
         func indent(_ s: String) -> Int { s.prefix { $0 == " " }.count }
         let option = #/^\s*[│|]?\s*([❯>]\s*)?(\d{1,2})\.\s+(.+?)\s*[│|]?\s*$/#
+        // The input box's top rule, which carries the session's name when it has one: "──── dal ─".
+        func isBoxTop(_ s: String) -> Bool {
+            isRule(s) || s.trimmingCharacters(in: .whitespaces).wholeMatch(of: #/[─━]{3,} +\S.* +[─━]+/#) != nil
+        }
 
         var options: [AgentPrompt.Option] = []
         var firstOption: Int?
@@ -142,6 +156,15 @@ enum ClaudeScreen {
         var selected: Int?
         var labelIndent = 0
         let start = lastMenuStart(in: lines) ?? 0
+        // Find the last numbered option before any hint or chat input box, so wrapped option
+        // descriptions with shallower indentation don't stop the loop before "Type something.".
+        var lastOption = start
+        for (i, line) in lines.enumerated() where i >= start {
+            if line.contains("❯\u{00A0}") { break }
+            let t = strip(line)
+            if t.hasPrefix("Enter to") || t.contains("Esc to") || t.contains("to navigate") { break }
+            if line.firstMatch(of: option) != nil { lastOption = i }
+        }
         for (i, line) in lines.enumerated() where i >= start {
             if let m = line.firstMatch(of: option) {
                 if firstOption == nil { firstOption = i }
@@ -155,7 +178,7 @@ enum ClaudeScreen {
             if t.isEmpty || isRule(line) { continue }
             if t.hasPrefix("Enter to") || t.contains("Esc to") || t.contains("to navigate") { break }
             if t.hasPrefix("Notes:") { continue }
-            if !options.isEmpty, indent(line) >= labelIndent - 1 {
+            if !options.isEmpty, indent(line) >= labelIndent - 1 || i < lastOption {
                 let last = options.count - 1
                 options[last].detail = [options[last].detail, t].compactMap { $0 }.joined(separator: " ")
                 continue
@@ -164,18 +187,34 @@ enum ClaudeScreen {
         }
         guard options.count >= 2, let first = firstOption else { return nil }
         options = options.map(columns)
-        for i in options.indices where options[i].label == "Type something."
-            || (i == options.count - 2 && options.count >= 3 && options[i + 1].label == "Chat about this") {
+        // Strip any checkbox prefix so multi-select "[ ] Type something." matches too.
+        func strippedChoice(_ label: String) -> String {
+            label.replacingOccurrences(of: #"^\[.\]\s*"#, with: "", options: .regularExpression)
+        }
+        func isFreeTextPlaceholder(_ text: String) -> Bool {
+            text == "Type something." || text == "Type something" || text == "Other" || text == "Other..." || text == "Other…"
+        }
+        var foundFreeText = false
+        for i in options.indices where isFreeTextPlaceholder(strippedChoice(options[i].label)) {
             options[i].isFreeText = true
-            // The row shows its placeholder until something is typed, a checkbox in front on a multi-select.
-            let text = options[i].label.replacingOccurrences(of: #"^\[.\]\s*"#, with: "", options: .regularExpression)
-            options[i].typed = text == "Type something." || text == "Type something" ? nil : text
+            options[i].typed = nil
+            foundFreeText = true
+        }
+        if !foundFreeText {
+            let nonFreeText: Set<String> = ["Next", "Submit", "Submit answers", "Continue"]
+            for i in options.indices where i >= 1 && i + 1 < options.count && options[i + 1].label == "Chat about this" {
+                let text = strippedChoice(options[i].label)
+                guard !nonFreeText.contains(text) else { continue }
+                options[i].isFreeText = true
+                options[i].typed = text
+            }
         }
         if lines.indices.contains(where: { i in
             i >= first && (
                 lines[i].contains("❯\u{00A0}")
-                || (i > first && i > 0 && isRule(lines[i - 1])
-                    && lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("❯")))
+                || (i > first && i > 0 && isBoxTop(lines[i - 1])
+                    && lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("❯")
+                    && lines[i].firstMatch(of: option) == nil))
         }) { return nil }
 
         var question: [String] = []
@@ -185,12 +224,29 @@ enum ClaudeScreen {
             let raw = lines[k]
             let t = strip(raw)
             if t.isEmpty { if question.isEmpty { k -= 1; continue } else { break } }
-            if isRule(raw) || t.contains("☐") || t.contains("✔") || t.hasPrefix("←") {
-                if t.hasPrefix("←") { tabs = t }
+            if isRule(raw) || t.contains("☐") || t.contains("✔") || t.contains("☒") || t.contains("☑") || t.hasPrefix("←") {
+                if t.hasPrefix("←") || t.contains("☐") || t.contains("✔") || t.contains("☒") || t.contains("☑") { tabs = t }
                 break
             }
             question.insert(t, at: 0)
             k -= 1
+        }
+        // The tab bar sits above a blank line over the question (or over the Review heading),
+        // below the prompt's top rule.
+        if tabs == nil {
+            var tIndex = k
+            var scanned = 0
+            while tIndex >= 0, scanned < 8 {
+                let raw = lines[tIndex]
+                if isRule(raw) { break }
+                let candidate = strip(raw)
+                if candidate.hasPrefix("←") || candidate.contains("☐") || candidate.contains("✔") || candidate.contains("☒") || candidate.contains("☑") {
+                    tabs = candidate
+                    break
+                }
+                tIndex -= 1
+                scanned += 1
+            }
         }
         let answers = reviewed(question)
         let text = answers.isEmpty ? question.joined(separator: " ") : "Review your answers"
@@ -347,6 +403,32 @@ enum ClaudeScreen {
             return elapsed.isEmpty ? parts[1] : "\(parts[1]) · \(elapsed)"
         }
     }
+
+    /// The spinner line above the input box, "✶ Hatching… (42s · ↓ 3.6k tokens)", as the status
+    /// "Hatching… 42s · ↓ 3.6k tokens", and whether its time counts up, which means Claude is
+    /// working. "✻ Worked for 3m 2s" after a turn has no time to count.
+    static func spinner(in lines: [String]) -> (status: String, counting: Bool)? {
+        let glyphs: Set<Character> = ["✻", "✶", "✢", "✳", "✽", "·", "*"]
+        guard let line = lines.last(where: { line in
+            guard let first = line.first, glyphs.contains(first) else { return false }
+            return line.contains("…") || line.contains(" for ") || line.contains("esc to interrupt")
+        }) else { return nil }
+        var text = line.dropFirst().trimmingCharacters(in: .whitespaces)
+        var counting = false
+        if let open = text.lastIndex(of: "("), text.hasSuffix(")") {
+            let head = text[..<open].trimmingCharacters(in: .whitespaces)
+            let parts = text[text.index(after: open)..<text.index(before: text.endIndex)]
+                .components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && $0 != "esc to interrupt" }
+            counting = head.hasSuffix("…") && parts.first.map(elapsed.matches) == true
+            text = ([head] + [parts.joined(separator: " · ")]).filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        text = text.replacingOccurrences(of: " · esc to interrupt", with: "").trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : (text, counting)
+    }
+
+    /// How long the spinner has run: "42s", "1m 3s", "2h 5m".
+    private static let elapsed = NSRegularExpression.fixed(#"^\d+[hms]( \d+[hms])*$"#)
 
     /// "3 background tasks" in the footer.
     static func backgroundCount(in lines: [String]) -> Int {

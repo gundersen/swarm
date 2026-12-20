@@ -23,5 +23,6 @@ struct FullScreenImage: View {
             .accessibilityLabel("Close")
         }
         .onTapGesture(count: 1) {}
+        .reloadsFromHost(doc)
     }
 }

@@ -5,20 +5,42 @@ import Foundation
 struct ClaudeTranscripts: TranscriptSource {
     /// The newest registry entry for this session, and the transcript for its session id.
     /// The registry records the tmux session name from when Claude started, so the script matches
-    /// a renamed session by its pane ids first and by name as the fallback.
+    /// a renamed session by its pane ids first and by name as the fallback. Pane ids count from %0
+    /// on each tmux server and the registry doesn't say which server, so with a host's extra sockets
+    /// an entry counts only when its Claude, the pid it's named after, runs inside this session.
     func locateScript(session: TmuxSession) -> String {
         let name = session.name.replacingOccurrences(of: "'", with: "")
         return """
         export \(homebrewPATH)
         best=""
-        panes=$(tmux \(session.tmuxFlags)list-panes -s -t \(shellQuoted("=" + session.name)) -F '#{pane_id}' 2>/dev/null)
+        panes=$(tmux \(session.tmuxFlags)list-panes -s -t \(shellQuoted("=" + session.name)) -F '#{pane_id} #{pane_pid}' 2>/dev/null)
+        ids=$(printf '%s\\n' "$panes" | awk '{ print $1 }')
+        pids=$(printf '%s\\n' "$panes" | awk '{ print $2 }')
+        # busybox ps takes no -a, -x or -p and lists every process; macOS ps needs -ax for that.
+        procs() { ps -axo pid=,ppid= 2>/dev/null || ps -o pid,ppid 2>/dev/null; }
+        PS=$(procs)
+        inside() {
+          x=$1; i=0
+          while [ -n "$x" ] && [ "$x" != 0 ] && [ "$x" != 1 ] && [ $i -lt 16 ]; do
+            for q in $pids; do [ "$x" = "$q" ] && return 0; done
+            x=$(printf '%s\\n' "$PS" | awk -v p="$x" '$1 == p { print $2; exit }'); i=$((i+1))
+          done
+          return 1
+        }
         for f in $(ls -t "$HOME"/.claude/sessions/*.json 2>/dev/null); do
-          for p in $panes; do
-            if grep -qF ".$p\\"" "$f"; then best=$f; break 2; fi
+          n=${f##*/}; n=${n%.json}
+          case $n in ''|*[!0-9]*) ;; *) kill -0 "$n" 2>/dev/null || continue ;; esac
+          for p in $ids; do
+            if grep -qF ".$p\\"" "$f"; then
+              case $n in ''|*[!0-9]*) ;; *) inside "$n" || continue ;; esac
+              best=$f; break 2
+            fi
           done
         done
         if [ -z "$best" ]; then
           for f in $(ls -t "$HOME"/.claude/sessions/*.json 2>/dev/null); do
+            n=${f##*/}; n=${n%.json}
+            case $n in ''|*[!0-9]*) ;; *) { kill -0 "$n" 2>/dev/null && inside "$n"; } || continue ;; esac
             if grep -qF '"tmux":"\(name):' "$f"; then best=$f; break; fi
           done
         fi
@@ -120,15 +142,22 @@ struct ClaudeTranscripts: TranscriptSource {
 
     /// Background tasks across the whole transcript, read by perl on the host: a run's
     /// start, its id and output file from the result, its task_status records, and the
-    /// notification when it ends. Only lines that mention them are decoded.
+    /// notification when it ends, or its absence from the list Claude writes after a
+    /// compaction. Only lines that mention them are decoded.
     func backgroundTasks(in path: String, on host: Host) async -> [(id: String, update: BackgroundTask.Update)] {
         let script = #"""
-        use JSON::PP; my %start;
+        use JSON::PP; my (%start, %live, %listed, $listing, $listAt); $listing = "";
         sub clean { my $s = shift // ""; $s =~ s/[\t\r\n]+/ /g; substr($s, 0, 160) }
-        sub emit { print join("\t", map { clean($_) } @_), "\n" }
+        sub emit { my ($id, $st) = @_[0, 2]; if (($st // "") =~ /^(running|pending|started)$/) { $live{$id} = 1 } else { delete $live{$id} } print join("\t", map { clean($_) } @_), "\n" }
         sub notes { my ($t, $ts) = @_; while ($t =~ m{<task-notification>(.*?)</task-notification>}sg) { my $n = $1; my ($id) = $n =~ m{<task-id>([^<]+)</task-id>}; my ($st) = $n =~ m{<status>([^<]+)</status>}; my ($o) = $n =~ m{<output-file>([^<]+)</output-file>}; emit($id, "", $st // "completed", "", $o, $ts) if $id } }
         open(my $h, "<", $ARGV[0]) or exit 0;
         while (my $l = <$h>) {
+          # After a compaction Claude lists every task it holds; one running and not listed has ended.
+          my $status = $l =~ /"attachment":\{"type":"task_status"/ && $l !~ /"isSidechain":true/;
+          if ($listing eq "reading" && !$status) { for my $id (keys %live) { emit($id, "", "completed", "", "", $listAt) unless $listed{$id} } $listing = ""; %listed = () }
+          if ($l =~ /"subtype":"compact_boundary"/) { my $d = eval { decode_json($l) }; if ($d && ($d->{subtype} // "") eq "compact_boundary" && !$d->{isSidechain}) { $listing = "awaiting"; $listAt = $d->{timestamp} // ""; next } }
+          if ($listing eq "awaiting" && $l =~ /"type":"assistant"/) { my $d = eval { decode_json($l) }; $listing = "" if $d && ($d->{type} // "") eq "assistant" }
+          if ($status && $listing ne "" && $l =~ /"taskId":"([^"]+)"/) { $listed{$1} = 1; $listing = "reading" }
           next unless $l =~ /run_in_background"\s*:\s*true|background with ID|task-notification|"task_status"|"name"\s*:\s*"Monitor"/;
           my $d = eval { decode_json($l) } or next; my $ts = $d->{timestamp} // "";
           if (($d->{type} // "") eq "attachment" && ref $d->{attachment} eq "HASH") {
@@ -238,6 +267,7 @@ struct ClaudeTranscripts: TranscriptSource {
         ("context", "Show what's using the context window"),
         ("cost", "Show the cost and duration so far"),
         ("doctor", "Check the Claude Code install"),
+        ("effort", "Set the reasoning effort"),
         ("exit", "Quit Claude Code"),
         ("export", "Export the conversation"),
         ("help", "List commands"),
@@ -252,6 +282,7 @@ struct ClaudeTranscripts: TranscriptSource {
         ("plugin", "Manage plugins"),
         ("pr-comments", "Read a pull request's comments"),
         ("release-notes", "What's new in Claude Code"),
+        ("rename", "Rename this conversation"),
         ("resume", "Resume an earlier conversation"),
         ("review", "Review a pull request"),
         ("rewind", "Go back to an earlier point"),

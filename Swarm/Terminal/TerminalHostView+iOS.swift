@@ -4,28 +4,54 @@ import SwiftTerm
 /// Hosts a session's long-lived TerminalView, moved between containers and never recreated so scrollback survives.
 struct TerminalHostView: UIViewRepresentable {
     let terminal: TerminalSession
+    var appearance: TerminalAppearance = .matchApp
 
     func makeUIView(context: Context) -> TerminalContainer {
         let container = TerminalContainer()
-        container.host(terminal.view)
-        DispatchQueue.main.async { terminal.applyColors() }
+        terminal.appearanceOverride = appearance
+        container.host(terminal)
+        DispatchQueue.main.async {
+            terminal.applyColors()
+            container.updateBackground()
+        }
         return container
     }
 
     func updateUIView(_ container: TerminalContainer, context: Context) {
-        container.host(terminal.view)
+        if terminal.appearanceOverride != appearance {
+            terminal.appearanceOverride = appearance
+        }
+        container.host(terminal)
+        container.updateBackground()
+    }
+
+    static func dismantleUIView(_ container: TerminalContainer, coordinator: ()) {
+        container.detachIfHosting()
     }
 }
 
 final class TerminalContainer: UIView {
+    private weak var session: TerminalSession?
     private weak var hosted: TerminalView?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = UIColor(Theme.terminal)
+        clipsToBounds = true
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: TerminalContainer, _: UITraitCollection) in
+            self.updateBackground()
+        }
         for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification,
                      UIResponder.keyboardDidChangeFrameNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: name, object: nil)
+        }
+    }
+
+    func updateBackground() {
+        if let session {
+            backgroundColor = Theme.terminalPalette(dark: session.isDark).background
+        } else {
+            backgroundColor = UIColor(Theme.terminal)
         }
     }
 
@@ -60,9 +86,13 @@ final class TerminalContainer: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     /// Hides the view's scroll edge effects: as a scroll view, the floating toolbar would paint its soft edge over the terminal.
-    func host(_ view: TerminalView) {
-        guard hosted !== view else { return }
-        hosted?.removeFromSuperview()
+    func host(_ terminal: TerminalSession) {
+        session = terminal
+        let view = terminal.view
+        for sub in subviews where sub !== view {
+            sub.removeFromSuperview()
+        }
+        guard hosted !== view || view.superview !== self else { return }
         view.removeFromSuperview()
         view.translatesAutoresizingMaskIntoConstraints = true
         view.topEdgeEffect.isHidden = true
@@ -70,6 +100,16 @@ final class TerminalContainer: UIView {
         addSubview(view)
         keyboardLayoutGuide.followsUndockedKeyboard = true
         hosted = view
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    func detachIfHosting() {
+        if let hosted, hosted.superview === self {
+            hosted.removeFromSuperview()
+        }
+        hosted = nil
+        session = nil
     }
 
 }

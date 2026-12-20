@@ -283,9 +283,10 @@ final class ScreenCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         placeCursor()
     }
 
-    /// Two-finger scrolling runs beside the scroll view's pan and steps aside when zoomed in.
+    /// Two-finger scrolling runs beside the scroll view's pan and steps aside when zoomed in,
+    /// but stays clear of pinch-to-zoom so zooming doesn't also send scroll wheel events.
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        true
+        other !== scroll.pinchGestureRecognizer
     }
 
     private func point(_ g: UIGestureRecognizer) -> CGPoint { g.location(in: content) }

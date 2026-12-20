@@ -5,8 +5,10 @@ import Foundation
 final class SessionCache {
     private let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appending(path: "sessions-v2.json")
-    /// The sessions last read or written, so an unchanged list isn't encoded and written again.
+    /// The sessions last read or written (trimmed of raw screen tails), so an unchanged list
+    /// isn't encoded and written again.
     private var last: [TmuxSession] = []
+    private var pendingSave: Task<Void, Never>?
 
     func load() -> [TmuxSession]? {
         guard let data = try? Data(contentsOf: url),
@@ -18,11 +20,21 @@ final class SessionCache {
     }
 
     func save(_ sessions: [TmuxSession]) {
-        guard sessions != last else { return }
-        last = sessions
+        let slim = sessions.map { s -> TmuxSession in
+            var copy = s
+            copy.tail = []
+            return copy
+        }
+        guard slim != last else { return }
+        last = slim
+        pendingSave?.cancel()
         let url = url
-        Task.detached(priority: .utility) {
-            if let data = try? JSONEncoder().encode(sessions) { try? data.write(to: url, options: .atomic) }
+        pendingSave = Task {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            await Task.detached(priority: .utility) {
+                if let data = try? JSONEncoder().encode(slim) { try? data.write(to: url, options: .atomic) }
+            }.value
         }
     }
 }

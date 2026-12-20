@@ -19,18 +19,24 @@ extension AppModel {
         }
         Task { await restoreSelection() }
         sessions.startPolling()
+        resumeConversations()
         terminals.resumeAll()
     }
 
     /// Keeps scanning for the background time iOS grants, then leaves it to background refresh.
     func resignedActive() {
         isActive = false
+        sessions.flushStateLog()
+        sessions.marks.flushSave()
         #if os(iOS)
         reportFocus()
         backgroundTime = UIApplication.shared.beginBackgroundTask(withName: "scan") { [weak self] in
             MainActor.assumeIsolated { self?.endBackgroundTime() }
         }
-        if backgroundTime == .invalid { sessions.stopPolling() }
+        if backgroundTime == .invalid {
+            sessions.stopPolling()
+            pauseConversations()
+        }
         BackgroundRefresh.schedule()
         #else
         sessions.stopPolling()
@@ -47,6 +53,7 @@ extension AppModel {
             return
         }
         sessions.stopPolling()
+        pauseConversations()
         // Closes each connection before iOS suspends the app, so the host ends its channels.
         // One left open just goes quiet, and the host keeps its `tail -F` running.
         Task {

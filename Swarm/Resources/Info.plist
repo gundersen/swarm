@@ -23,7 +23,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -32,6 +32,8 @@
 	<string>Swarm takes a photo for you to send to an agent.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Swarm connects to your machines over SSH on the local network and Tailscale.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Swarm saves the photos and videos you pick in Files to your library.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Swarm turns your speech into text on this device with Voz. Audio never leaves your phone.</string>
 	<key>NSSupportsLiveActivities</key>
@@ -53,6 +55,17 @@
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<true/>
 	</dict>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>macwindow.badge.plus</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>New Window</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.desertant.swarm.new-window</string>
+		</dict>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

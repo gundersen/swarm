@@ -90,4 +90,11 @@ struct ComposerTests {
         #expect(!ComposerDraft.returnSends("Look at /tmp", commands: commands))
         #expect(!ComposerDraft.returnSends("/", commands: commands))
     }
+
+    @Test func returnKeySubmitsOnlyWhenEnabledWithoutModifiersOrIME() {
+        #expect(!ComposerDraft.shouldSubmitOnReturn(sendWithReturn: false, hasModifier: false, hasMarkedText: false))
+        #expect(ComposerDraft.shouldSubmitOnReturn(sendWithReturn: true, hasModifier: false, hasMarkedText: false))
+        #expect(!ComposerDraft.shouldSubmitOnReturn(sendWithReturn: true, hasModifier: true, hasMarkedText: false))
+        #expect(!ComposerDraft.shouldSubmitOnReturn(sendWithReturn: true, hasModifier: false, hasMarkedText: true))
+    }
 }

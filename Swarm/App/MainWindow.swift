@@ -26,6 +26,11 @@ struct MainWindow: View {
             .onAppear {
                 model.add(window)
                 model.openWindowAction = { [openWindow] id in openWindow(id: Self.id, value: id) }
+                model.openFileWindowAction = { [openWindow] target in openWindow(id: FileWindowTarget.windowID, value: target) }
+                #if os(iOS)
+                QuickAction.pendingNewWindow = false
+                QuickAction.openNewWindow = { [openWindow] in openWindow(id: Self.id) }
+                #endif
             }
             .onDisappear { model.remove(window) }
             .onChange(of: window.selectedID) { _, id in if session != id { session = id } }
@@ -33,6 +38,7 @@ struct MainWindow: View {
             .background { WindowReader { window.nsWindow = $0 } }
             .onChange(of: activeState, initial: true) { _, state in if state == .key { model.becameKey(window) } }
             #else
+            .background { SceneReader { window.uiScene = $0 } }
             .onChange(of: scenePhase, initial: true) { _, phase in if phase == .active { model.becameKey(window) } }
             #endif
     }
@@ -59,6 +65,31 @@ private struct WindowReader: NSViewRepresentable {
         }
     }
 }
+#else
+/// Hands over the UIWindowScene a view is in, once attached to a window.
+private struct SceneReader: UIViewRepresentable {
+    let found: (UIWindowScene) -> Void
+
+    func makeUIView(context: Context) -> Reader { Reader(found: found) }
+    func updateUIView(_ view: Reader, context: Context) { view.report() }
+
+    final class Reader: UIView {
+        let found: (UIWindowScene) -> Void
+        init(found: @escaping (UIWindowScene) -> Void) {
+            self.found = found
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            report()
+        }
+        func report() {
+            if let scene = window?.windowScene { found(scene) }
+        }
+    }
+}
+#endif
 
 /// File › New Window: a window with the session list and no session yet.
 struct NewWindowButton: View {
@@ -69,4 +100,3 @@ struct NewWindowButton: View {
             .keyboardShortcut("n", modifiers: [.command, .option])
     }
 }
-#endif

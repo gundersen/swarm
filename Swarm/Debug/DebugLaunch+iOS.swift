@@ -29,6 +29,13 @@ enum DebugLaunch {
                 model.screenHost = model.hosts.host(named: name)
             }
         }
+        if DebugFlag.listOpen.isSet && !DebugFlag.open.isSet {
+            Task {
+                try? await Task.sleep(for: .milliseconds(500))
+                model.selectedID = nil
+                model.isSessionDrawerOpen = true
+            }
+        }
         if let id = DebugFlag.open.value {
             Task {
                 for _ in 0..<160 where model.session(id: id) == nil {

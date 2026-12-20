@@ -41,7 +41,9 @@ struct AnswersRow: View {
                         .foregroundStyle(.secondary)
                         .lineSpacing(ChatStyle.space(Space.xxs))
                         .fixedSize(horizontal: false, vertical: true)
+                        #if os(macOS)
                         .textSelection(.enabled).selectableTextTint()
+                        #endif
                         .padding(.top, ChatStyle.space(Space.xs))
                         .transition(.opacity)
                 }

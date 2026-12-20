@@ -10,7 +10,13 @@ extension TerminalSession {
         }
     }
 
-    var isDark: Bool { view.traitCollection.userInterfaceStyle == .dark }
+    var isDark: Bool {
+        switch appearanceOverride {
+        case .dark: true
+        case .light: false
+        case .matchApp: view.traitCollection.userInterfaceStyle == .dark
+        }
+    }
 
     /// Makes the view non-opaque, since SwiftTerm clears default-background cells to transparent and they'd paint black otherwise.
     func prepareForColors(_ p: Theme.TerminalPalette) {
