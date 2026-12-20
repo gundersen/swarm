@@ -97,12 +97,12 @@ final class SessionRestore {
     }
 
     /// The script that starts the sessions again (see `TmuxCommand.startAgain`).
-    nonisolated static func script(_ sessions: [Saved], boot: String) -> String {
+    nonisolated static func script(_ sessions: [Saved], boot: String?) -> String {
         TmuxCommand.startAgain(sessions.map { ($0.socket, $0.name, $0.path, $0.resume) }, boot: boot)
     }
 
     /// The script as a command, read into the ids of the sessions it started.
-    nonisolated static func command(_ sessions: [Saved], host: String, boot: String) -> RemoteCommand<Set<String>> {
+    nonisolated static func command(_ sessions: [Saved], host: String, boot: String?) -> RemoteCommand<Set<String>> {
         RemoteCommand(.script(script(sessions, boot: boot)), timeout: 60, retry: .unsent) { out in
             Set(out.split(separator: "\n").compactMap { line -> String? in
                 let f = line.components(separatedBy: "~|~")

@@ -452,15 +452,33 @@ final class AppModel {
     }
 
     func endSession(_ s: TmuxSession) {
+        let saved = sessions.saved(s)
         terminals.close(s.id)
         discardState(for: s.id)
         for window in windows where window.selectedID == s.id { window.selectedID = nil }
         let id = s.id
-        let task = Task { _ = try? await sessions.kill(s) }
+        // After a kill that failed or timed out, a scan tells whether the session is gone.
+        let task = Task { do { try await sessions.kill(s) } catch { await sessions.refresh() } }
         closing[id] = task
         Task {
             await task.value
             if closing[id] == task { closing[id] = nil }
+            // Reopenable only once it's gone: before that, reopening found it still running.
+            guard let saved, !sessions.sessions.contains(where: { $0.id == id }) else { return }
+            closedSessions.push(ClosedSession(host: s.host, saved: saved))
+        }
+    }
+
+    /// Sessions ended in this run of the app, for Reopen Closed Session.
+    private(set) var closedSessions = ClosedSessions()
+
+    /// Starts the session ended last again, in its folder, with its agent on the same conversation,
+    /// and selects it.
+    func reopenClosedSession() {
+        guard let closed = closedSessions.pop(), let host = hosts.host(named: closed.host) else { return }
+        Task {
+            guard let id = await sessions.reopen(closed.saved, on: host) else { return }
+            selectedID = id
         }
     }
 

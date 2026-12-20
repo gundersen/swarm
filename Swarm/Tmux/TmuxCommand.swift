@@ -91,14 +91,21 @@ struct TmuxCommand {
     /// boot: each in its folder (the home folder when that's gone), typing its `run` into its
     /// shell. One that runs already, such as one started by hand since, is left alone. Prints
     /// an `@R~|~socket~|~name` line for each session it started.
-    static func startAgain(_ sessions: [(socket: String?, name: String, path: String, run: String?)], boot: String) -> String {
-        let lock = "\"$st/restored-\"\(shellQuoted(boot))"
+    /// Without `boot`, as for Reopen Closed Session, it starts them without taking the boot's lock.
+    static func startAgain(_ sessions: [(socket: String?, name: String, path: String, run: String?)], boot: String?) -> String {
         var lines = [
             "export \(homebrewPATH)",
             "t() { \(tmuxWithTimeout) \"$@\"; }",
-            "st=\"$HOME/.local/state/swarm\"",
-            "mkdir -p \"$st\" && mkdir \(lock) 2>/dev/null || exit 0",
-            "for d in \"$st\"/restored-*; do [ \"$d\" = \(lock) ] || rmdir \"$d\" 2>/dev/null; done",
+        ]
+        if let boot {
+            let lock = "\"$st/restored-\"\(shellQuoted(boot))"
+            lines += [
+                "st=\"$HOME/.local/state/swarm\"",
+                "mkdir -p \"$st\" && mkdir \(lock) 2>/dev/null || exit 0",
+                "for d in \"$st\"/restored-*; do [ \"$d\" = \(lock) ] || rmdir \"$d\" 2>/dev/null; done",
+            ]
+        }
+        lines += [
             #"""
             start() {
               sock=$1 name=$2 dir=$3 run=$4

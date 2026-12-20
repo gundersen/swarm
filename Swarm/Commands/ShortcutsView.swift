@@ -35,6 +35,7 @@ struct ShortcutsView: View {
                 Item(keys: "⌘K", what: "Command panel: every action and session"),
                 Item(keys: "⌘T", what: "Switch between chat and terminal"),
                 Item(keys: "⌘W", what: "End the session, or close the pane when split"),
+                Item(keys: "⇧⌘T", what: "Reopen the session ended last"),
                 Item(keys: "⌘O", what: "Files"),
                 Item(keys: "⇧⌘S", what: "The host's screen"),
             ]),
