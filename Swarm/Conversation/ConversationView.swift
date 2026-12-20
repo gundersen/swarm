@@ -23,9 +23,12 @@ struct ConversationView: View {
     /// This view, to the conversation it follows.
     @State private var watcher = UUID()
     @State private var media: ThreadMediaSource
+    /// Here rather than in the composer, so images dropped anywhere on the conversation reach it.
+    @State private var composer: ComposerModel
 
     init(conversation: Conversation) {
         self.conversation = conversation
+        _composer = State(initialValue: ComposerModel(conversation: conversation))
         _media = State(initialValue: ThreadMediaSource {
             ThreadMedia.items(in: conversation.blocks, sent: ThreadList.sentImagePaths(in: conversation))
         })
@@ -45,9 +48,12 @@ struct ConversationView: View {
                     ThreadSelectionBar(conversation: conversation, selection: selection, crease: layout.crease)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 } else {
-                    ConversationComposerBar(conversation: conversation, crease: layout.crease, keyboardUp: layout.keyboardUp)
+                    ConversationComposerBar(conversation: conversation, composer: composer, crease: layout.crease, keyboardUp: layout.keyboardUp)
                 }
             }
+            #if os(macOS)
+            .modifier(ConversationImageDrop(model: composer))
+            #endif
             .onChange(of: conversation.working, initial: true) { _, isWorking in
                 if let interrupted = conversation.lastInterruptedAt, Date.now.timeIntervalSince(interrupted) < 3 {
                     completionHaptic.suppress(for: 3)

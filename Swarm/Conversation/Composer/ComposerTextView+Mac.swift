@@ -12,6 +12,8 @@ struct ComposerTextView: NSViewRepresentable {
     /// Takes all the height offered and scrolls inside it, for the expanded editor.
     var fillsHeight = false
     var onPasteImage: (PastedImage) -> Void
+    /// Takes a drag holding promised images; without it, the field reads only what's on the drag now.
+    var onImageDrop: ((NSPasteboard) -> Bool)? = nil
     var onSubmit: () -> Void = {}
     /// Claude's suggested reply, shown as the placeholder; Space or Tab in the empty field accepts it.
     var suggestion: String? = nil
@@ -85,6 +87,7 @@ struct ComposerTextView: NSViewRepresentable {
         view.isAutomaticTextReplacementEnabled = false
         view.placeholder = placeholder
         view.onPasteImage = onPasteImage
+        view.onImageDrop = onImageDrop
         view.onSubmit = onSubmit
         view.suggestion = suggestion
         view.completion = completion
@@ -101,6 +104,7 @@ struct ComposerTextView: NSViewRepresentable {
         guard let view = scroll.documentView as? ComposerNSTextView else { return }
         context.coordinator.parent = self
         view.onPasteImage = onPasteImage
+        view.onImageDrop = onImageDrop
         if view.placeholder != placeholder { view.placeholder = placeholder }
         view.onSubmit = onSubmit
         view.suggestion = suggestion
