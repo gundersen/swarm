@@ -322,71 +322,22 @@ struct TextPane: View {
             VStack(alignment: .leading, spacing: Space.l) {
                 if !properties.isEmpty { FrontMatterView(properties: properties) }
                 // A view per block, so each can open the editor at its line or be selected for export.
+                // On the Mac, reading shows runs of blocks in one native text view each instead, so a
+                // drag selects across paragraphs; picking blocks and presenting keep a view per block.
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                        let isChosen = selecting && selection.selected.contains(block.id)
-                        let topPad = index == 0 ? 0 : max(Self.topMargin(block, size: bodySize) - Self.bottomMargin(blocks[index - 1], size: bodySize), 0)
-                        let bottomPad = index == blocks.count - 1 ? 0 : Self.bottomMargin(block, size: bodySize)
-                        HStack(alignment: .top, spacing: Space.m) {
-                            if selecting {
-                                Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
-                                    .font(.title3)
-                                    .foregroundStyle(isChosen ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.tertiary))
-                                    .padding(.top, 2)
-                                    .transition(.opacity.combined(with: .scale(scale: 0.75)))
-                            }
-                            Markdown(MarkdownDepth.bounded(Self.stripHTML(block.text)), baseURL: base)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .environment(\.selectMarkdownBlock, (presenting || selecting) ? nil : {
-                                    withAnimation(Motion.quick) { selection.begin(with: block.id) }
-                                })
-                                .allowsHitTesting(!selecting)
+                    #if os(macOS)
+                    if !selecting, !presenting, body.utf8.count <= Self.selectableLimit {
+                        selectableRuns(blocks, body: body, properties: properties)
+                    } else {
+                        ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                            blockRow(block, index: index, blocks: blocks, body: body, properties: properties, selecting: selecting)
                         }
-                        .padding(.top, topPad)
-                        .padding(.bottom, bottomPad)
-                        .background {
-                            if isChosen {
-                                RoundedRectangle.rounded(Radius.m)
-                                    .fill(Theme.accent.opacity(0.08))
-                                    .padding(.horizontal, -Space.s)
-                                    .padding(.top, max(topPad - Space.xs, 0))
-                                    .padding(.bottom, max(bottomPad - Space.xs, 0))
-                            }
-                        }
-                        .menu(enabled: !presenting && !selecting) {
-                            blockMenuItems(block: block, index: index, blocks: blocks, body: body, properties: properties)
-                        } preview: {
-                            MessageMenuPreview(maxWidth: isRegularWidth ? 480 : 340, maxHeight: 300,
-                                               background: Theme.document, padding: Space.l) {
-                                Markdown(MarkdownDepth.bounded(Self.stripHTML(block.text)), baseURL: base)
-                                    .markdownImageProvider(RemoteImageProvider(host: doc.host))
-                                    .markdownTheme(.swarm)
-                                    .markdownCodeSyntaxHighlighter(.swarm)
-                            }
-                        }
-                        #if os(iOS)
-                        .overlay {
-                            if selecting {
-                                Color.clear
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        withAnimation(Motion.quick) {
-                                            selection.toggle(block.id, in: blocks, extendingRange: false)
-                                        }
-                                    }
-                            }
-                        }
-                        #endif
-                        .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
-                            let r = proxy.frame(in: .named(Self.selectionSpace))
-                            return r.minY...r.maxY
-                        } action: { range in
-                            drag.frames[block.id] = range
-                        }
-                        .onGeometryChange(for: CGFloat?.self) { proxy in
-                            block.heading == nil ? nil : proxy.frame(in: .named(KeyScrolling.space)).minY
-                        } action: { headingTops[block.line] = $0 }
                     }
+                    #else
+                    ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                        blockRow(block, index: index, blocks: blocks, body: body, properties: properties, selecting: selecting)
+                    }
+                    #endif
                 }
                 .coordinateSpace(name: Self.selectionSpace)
                 .overlay(alignment: .leading) {
@@ -489,6 +440,101 @@ struct TextPane: View {
         }
         #endif
     }
+
+    /// One block as its own MarkdownUI view, with its menu, its checkmark while picking blocks, and
+    /// the margins between it and the blocks around it.
+    @ViewBuilder private func blockRow(_ block: MarkdownBlock, index: Int, blocks: [MarkdownBlock], body: String,
+                                       properties: [FrontMatter.Property], selecting: Bool) -> some View {
+        let base = markdownBaseURL
+        let isChosen = selecting && selection.selected.contains(block.id)
+        let topPad = index == 0 ? 0 : max(Self.topMargin(block, size: bodySize) - Self.bottomMargin(blocks[index - 1], size: bodySize), 0)
+        let bottomPad = index == blocks.count - 1 ? 0 : Self.bottomMargin(block, size: bodySize)
+        HStack(alignment: .top, spacing: Space.m) {
+            if selecting {
+                Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isChosen ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.tertiary))
+                    .padding(.top, 2)
+                    .transition(.opacity.combined(with: .scale(scale: 0.75)))
+            }
+            Markdown(MarkdownDepth.bounded(Self.stripHTML(block.text)), baseURL: base)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .environment(\.selectMarkdownBlock, (presenting || selecting) ? nil : {
+                    withAnimation(Motion.quick) { selection.begin(with: block.id) }
+                })
+                .allowsHitTesting(!selecting)
+        }
+        .padding(.top, topPad)
+        .padding(.bottom, bottomPad)
+        .background {
+            if isChosen {
+                RoundedRectangle.rounded(Radius.m)
+                    .fill(Theme.accent.opacity(0.08))
+                    .padding(.horizontal, -Space.s)
+                    .padding(.top, max(topPad - Space.xs, 0))
+                    .padding(.bottom, max(bottomPad - Space.xs, 0))
+            }
+        }
+        .menu(enabled: !presenting && !selecting) {
+            blockMenuItems(block: block, index: index, blocks: blocks, body: body, properties: properties)
+        } preview: {
+            MessageMenuPreview(maxWidth: isRegularWidth ? 480 : 340, maxHeight: 300,
+                               background: Theme.document, padding: Space.l) {
+                Markdown(MarkdownDepth.bounded(Self.stripHTML(block.text)), baseURL: base)
+                    .markdownImageProvider(RemoteImageProvider(host: doc.host))
+                    .markdownTheme(.swarm)
+                    .markdownCodeSyntaxHighlighter(.swarm)
+            }
+        }
+        #if os(iOS)
+        .overlay {
+            if selecting {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(Motion.quick) {
+                            selection.toggle(block.id, in: blocks, extendingRange: false)
+                        }
+                    }
+            }
+        }
+        #endif
+        .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
+            let r = proxy.frame(in: .named(Self.selectionSpace))
+            return r.minY...r.maxY
+        } action: { range in
+            drag.frames[block.id] = range
+        }
+        .onGeometryChange(for: CGFloat?.self) { proxy in
+            block.heading == nil ? nil : proxy.frame(in: .named(KeyScrolling.space)).minY
+        } action: { headingTops[block.line] = $0 }
+
+    }
+
+    #if os(macOS)
+    /// Past this many bytes a document keeps a view per block: one native view lays out a whole
+    /// run at once, which stalls opening and resizing a very large file.
+    static let selectableLimit = 200_000
+
+    /// Runs of text blocks as one native text view each, so a drag selects across paragraphs.
+    /// A block with an image keeps its MarkdownUI view, which draws it.
+    @ViewBuilder private func selectableRuns(_ blocks: [MarkdownBlock], body: String, properties: [FrontMatter.Property]) -> some View {
+        let shown = blocks.map { MarkdownBlock(line: $0.line, text: MarkdownDepth.bounded(Self.stripHTML($0.text)), heading: $0.heading) }
+        let indices = Dictionary(uniqueKeysWithValues: blocks.enumerated().map { ($0.element.id, $0.offset) })
+        ForEach(MarkdownBlocks.textRuns(shown)) { run in
+            if run.isImage, let block = run.blocks.first, let index = indices[block.id] {
+                blockRow(blocks[index], index: index, blocks: blocks, body: body, properties: properties, selecting: false)
+            } else if let first = run.blocks.first.flatMap({ indices[$0.id] }), let last = run.blocks.last.flatMap({ indices[$0.id] }) {
+                SelectableDocument(pieces: run.blocks.map(\.text), style: .app(body: bodySize, headings: 1),
+                                   baseURL: markdownBaseURL, textSize: bodySize) { piece in
+                    blockMenuItems(block: blocks[first + piece], index: first + piece, blocks: blocks, body: body, properties: properties)
+                }
+                .padding(.top, first == 0 ? 0 : max(Self.topMargin(blocks[first], size: bodySize) - Self.bottomMargin(blocks[first - 1], size: bodySize), 0))
+                .padding(.bottom, last == blocks.count - 1 ? 0 : Self.bottomMargin(blocks[last], size: bodySize))
+            }
+        }
+    }
+    #endif
 
     private func blockMenuItems(
         block: MarkdownBlock,

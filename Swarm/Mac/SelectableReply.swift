@@ -21,6 +21,29 @@ struct SelectableReply: View {
     }
 }
 
+/// A run of a Markdown file's blocks on the Mac, as one native text view, so a drag selects across
+/// paragraphs. A right-click offers the menu of the block under it, after Copy for a code block or table there.
+struct SelectableDocument: View {
+    /// The blocks' Markdown, one piece each.
+    let pieces: [String]
+    let style: NativeMarkdown.Style
+    let baseURL: URL
+    let textSize: CGFloat
+    /// The menu of the block at an index in `pieces`.
+    let blockItems: (Int) -> [MenuAction]
+    @State private var probe = NativeMarkdownProbe()
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        SelectableMarkdown(pieces: pieces, style: style, baseURL: baseURL, probe: probe)
+            .macMenu {
+                guard let hit = probe.hit(), pieces.indices.contains(hit.piece) else { return [] }
+                return NativeMarkdownMenus.items(for: hit, source: pieces[hit.piece], textSize: textSize, colorScheme: colorScheme)
+                    + blockItems(hit.piece)
+            }
+    }
+}
+
 extension NativeMarkdown.Style {
     /// Replies: the prose theme a size under documents, as `MarkdownUI.Theme.chat`.
     @MainActor static var chat: Self { app(body: ChatStyle.bodySize, headings: 0.55) }
