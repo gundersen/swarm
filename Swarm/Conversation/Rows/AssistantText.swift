@@ -14,6 +14,10 @@ struct AssistantText: View, Equatable {
 
     var body: some View {
         VStack(alignment: .leading, spacing: ChatStyle.space(Space.m)) {
+            #if os(macOS)
+            // One native text view, so a drag selects across paragraphs; SwiftUI's stops at each one.
+            SelectableReply(text: text, linkified: linkified, finding: findWord)
+            #else
             Markdown(findWord.map { FindMarks.mark(markdown: linkified, $0) } ?? linkified)
                 .markdownTheme(.chat)
                 .environment(\.markdownSource, text)
@@ -21,9 +25,7 @@ struct AssistantText: View, Equatable {
                     if findWord != nil { BackgroundColor(FindMarks.color) } else { StrikethroughStyle(.single) }
                 }
                 .markdownCodeSyntaxHighlighter(.swarm)
-                #if os(macOS)
-                .textSelection(.enabled).selectableTextTint()
-                #endif
+            #endif
             if !images.isEmpty {
                 ImageStrip(paths: images, direction: .received, host: conversation.host,
                            onReply: { conversation.replyWith = ReplyMaterial(kind: .image($0, ext: $1, markUp: $2)) })

@@ -37,6 +37,36 @@ struct CopiedTable: Equatable {
         }
     }
 
+    /// Every table in `markdown`, in order, outside fenced code: the Mac's selectable replies draw
+    /// tables themselves and find the one under a right-click by its place in this list.
+    static func all(in markdown: String) -> [CopiedTable] {
+        let lines = markdown.components(separatedBy: "\n")
+        var tables: [CopiedTable] = []
+        var fence: String?
+        var i = 0
+        while i < lines.count {
+            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+            if let open = fence {
+                if trimmed.hasPrefix(open) { fence = nil }
+                i += 1
+                continue
+            }
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { fence = String(trimmed.prefix(3)); i += 1; continue }
+            if trimmed.contains("|"), i + 1 < lines.count, lines[i + 1].contains("-"), lines[i + 1].contains("|") {
+                var end = i + 2
+                while end < lines.count, lines[end].contains("|"),
+                      !lines[end].trimmingCharacters(in: .whitespaces).isEmpty { end += 1 }
+                if let table = CopiedTable(markdown: lines[i..<end].joined(separator: "\n")) {
+                    tables.append(table)
+                    i = end
+                    continue
+                }
+            }
+            i += 1
+        }
+        return tables
+    }
+
     // MARK: Output
 
     /// A Markdown table padded so its columns line up in a monospaced font, as it reads in a code
