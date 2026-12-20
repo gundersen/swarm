@@ -9,10 +9,13 @@ final class ComposerModel {
     let conversation: Conversation
     var draft = ""
     var focused = false
-    let attachments = ComposerAttachments()
+    /// Kept per session in `ComposerAttachmentStore`, so they outlast this model when you switch sessions.
+    let attachments: ComposerAttachments
     let personalData = PersonalDataChecker()
     let voice = VoiceInput()
     var sendError: String?
+    /// Dropped images still arriving, such as the screenshot thumbnail's promised file. Send waits for them.
+    var receivingImages = 0
     /// Bumped when a send is held back for what the check found.
     private(set) var nudge = 0
     /// The slash commands that match what's typed, found once per change of the draft or the
@@ -25,6 +28,7 @@ final class ComposerModel {
 
     init(conversation: Conversation) {
         self.conversation = conversation
+        attachments = ComposerAttachmentStore.shared.attachments(for: conversation.session.id)
     }
 
     /// Where the draft is kept per session, across switching and relaunching.
@@ -44,7 +48,7 @@ final class ComposerModel {
             : "Reply to \(conversation.agent.shortName)"
     }
     var canSend: Bool {
-        !attachments.uploading && (!isEmpty || !attachments.uploadedPaths.isEmpty || suggestion != nil)
+        receivingImages == 0 && !attachments.uploading && (!isEmpty || !attachments.uploadedPaths.isEmpty || suggestion != nil)
     }
     var showsStop: Bool { isEmpty && attachments.isEmpty && conversation.working }
 

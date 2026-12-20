@@ -17,8 +17,9 @@ struct Composer: View {
 
     private let control = ChatStyle.control
 
-    init(conversation: Conversation) {
-        _model = State(initialValue: ComposerModel(conversation: conversation))
+    /// The model comes from the conversation view, which also takes images dropped anywhere on it.
+    init(model: ComposerModel) {
+        _model = State(initialValue: model)
     }
 
     private var conversation: Conversation { model.conversation }
@@ -145,6 +146,7 @@ struct Composer: View {
         ComposerTextView(text: $model.draft, focused: $model.focused, placeholder: model.placeholder,
                          font: .systemFont(ofSize: ChatStyle.draftSize),
                          onPasteImage: { image in model.add(image) },
+                         onImageDrop: { model.receiveImages($0) },
                          onSubmit: { if model.canSend { send() } },
                          suggestion: model.suggestion,
                          completion: model.commands.highlighted.map { "/\($0.name) " },
@@ -192,7 +194,7 @@ struct Composer: View {
     private var attachButton: some View {
         attachMenu {
             ComposerCircle {
-                if model.attachments.uploading {
+                if model.attachments.uploading || model.receivingImages > 0 {
                     ProgressView().controlSize(.small)
                 } else {
                     Image(systemName: "plus").font(ChatStyle.font(19, weight: .regular))

@@ -14,6 +14,8 @@ final class ComposerNSTextView: NSTextView {
     }
 
     var onPasteImage: ((PastedImage) -> Void)?
+    /// Takes a drag holding promised images, such as the screenshot thumbnail; true when it did.
+    var onImageDrop: ((NSPasteboard) -> Bool)?
     var onSubmit: (() -> Void)?
     var suggestion: String?
     var completion: String?
@@ -200,11 +202,11 @@ final class ComposerNSTextView: NSTextView {
 
     /// Files, folders and images, besides the text NSTextView takes.
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
-        super.acceptableDragTypes + [.fileURL] + Self.imageTypes
+        super.acceptableDragTypes + [.fileURL] + Self.imageTypes + MacImageDrop.promiseTypes
     }
 
     private static func takesDrop(_ pb: NSPasteboard) -> Bool {
-        pb.availableType(from: [.fileURL] + imageTypes) != nil
+        pb.availableType(from: [.fileURL] + imageTypes + MacImageDrop.promiseTypes) != nil
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
@@ -221,6 +223,16 @@ final class ComposerNSTextView: NSTextView {
     /// folder goes in as its path where it was dropped.
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let pb = sender.draggingPasteboard
+        // A promised file arrives later, so the composer's model takes it and holds Send until it lands.
+        if MacImageDrop.hasPromises(pb), let onImageDrop {
+            let accepted = onImageDrop(pb)
+            let paths = ComposerDrop.read(pb).paths
+            if !paths.isEmpty {
+                window?.makeFirstResponder(self)
+                insertPaths(paths, at: characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil)))
+            }
+            return accepted || !paths.isEmpty
+        }
         guard Self.takesDrop(pb) else { return super.performDragOperation(sender) }
         let (images, paths) = ComposerDrop.read(pb)
         guard !images.isEmpty || !paths.isEmpty else { return false }
@@ -271,7 +283,7 @@ enum ComposerDrop {
     }
 
     /// An image file's bytes, as long as it's a kind the agent reads; others go in as a path.
-    private static func image(at url: URL) -> PastedImage? {
+    static func image(at url: URL) -> PastedImage? {
         guard let type = UTType(filenameExtension: url.pathExtension),
               [UTType.png, .jpeg, .heic, .gif, .webP, .tiff].contains(where: type.conforms(to:)),
               let data = try? Data(contentsOf: url) else { return nil }
