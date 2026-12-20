@@ -23,6 +23,9 @@ final class TerminalSession: NSObject {
     let host: Host
     /// The tmux attach or new-session command run on the PTY, or the login shell.
     let command: String
+    /// Used after the terminal has connected once, so reattaching to a session created with
+    /// `newSession` never recreates a session that was renamed or ended.
+    let reconnectCommand: String
     let sessionName: String
     /// A shell outside tmux: nothing to reattach to, so a new connection is a new shell,
     /// and nothing repaints the screen after a resize.
@@ -31,6 +34,12 @@ final class TerminalSession: NSObject {
     private(set) var title: String = ""
     /// A selection was just copied, for a brief "Copied" badge.
     private(set) var justCopied = false
+    /// Per-session or global terminal light/dark override; `.matchApp` follows the app's appearance.
+    @ObservationIgnored var appearanceOverride: TerminalAppearance = .matchApp {
+        didSet {
+            if appearanceOverride != oldValue { applyColors() }
+        }
+    }
 
     @ObservationIgnored let view: SwarmTerminalView
     private(set) var uploadingImage = false
@@ -50,8 +59,14 @@ final class TerminalSession: NSObject {
     @ObservationIgnored private var suspension: Task<Void, Never>?
     /// Disconnected while off screen; showing it again reattaches.
     @ObservationIgnored private var suspended = false
-    /// Long enough that switching away and back stays instant.
+    /// True once the PTY connected at least once, so later starts attach instead of creating.
+    @ObservationIgnored private var hasAttached = false
+    /// Long enough that switching away and back stays instant without holding idle PTYs on iOS.
+    #if os(iOS)
+    private static let offscreenGrace: Duration = .seconds(6)
+    #else
     private static let offscreenGrace: Duration = .seconds(20)
+    #endif
 
     private enum Outbound {
         case data([UInt8])
@@ -63,11 +78,31 @@ final class TerminalSession: NSObject {
     @ObservationIgnored var keyboardWasUp = false
     #endif
 
-    init(id: String, host: Host, sessionName: String, command: String, isShell: Bool = false, fontSize: CGFloat) {
+    /// The creation time of the tmux session this terminal attached to, nil until a scan lists it
+    /// for a terminal that started the session: a new session by the same name needs a new one.
+    @ObservationIgnored var created: Date?
+
+    /// Whether this terminal is attached to `session`, and not to an earlier session by its name.
+    func attaches(to session: TmuxSession) -> Bool {
+        guard let created else {
+            // Started by New Session before a scan listed it. An attach that ended may have
+            // caught the session it replaced on its way out.
+            if state == .ended(nil) { return false }
+            created = session.created
+            return true
+        }
+        return abs(created.timeIntervalSince(session.created)) < Self.sameSessionTolerance
+    }
+
+    /// How far apart two creation times can be and still be the same tmux session.
+    static let sameSessionTolerance: TimeInterval = 2
+
+    init(id: String, host: Host, sessionName: String, command: String, reconnectCommand: String? = nil, isShell: Bool = false, fontSize: CGFloat) {
         self.id = id
         self.host = host
         self.sessionName = sessionName
         self.command = command
+        self.reconnectCommand = reconnectCommand ?? command
         self.isShell = isShell
         self.view = SwarmTerminalView(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
         super.init()
@@ -106,13 +141,18 @@ final class TerminalSession: NSObject {
         view.minimumContrastRatio = p.minimumContrast
         view.updateColorScheme(dark ? .dark : .light)
         #if os(iOS)
-        view.keyboardAppearance = dark ? .dark : .light
+        let keyboard: UIKeyboardAppearance = dark ? .dark : .light
+        if view.keyboardAppearance != keyboard {
+            view.keyboardAppearance = keyboard
+            if view.isFirstResponder { view.reloadInputViews() }
+        }
         #endif
     }
 
     // MARK: - Resizing
 
     @ObservationIgnored private var redrawTask: Task<Void, Never>?
+    @ObservationIgnored private var claimTask: Task<Void, Never>?
 
     /// Once a resize settles, clears SwiftTerm's reflowed copy and resizes tmux one row smaller and back
     /// so it repaints fully. Only plain resizes: `refresh-client` can send tmux into a repaint loop that freezes the server.
@@ -138,6 +178,22 @@ final class TerminalSession: NSObject {
         }
     }
 
+    /// Makes this device the one tmux sizes the window for. The host sizes a session for the
+    /// device that typed or resized last, so another device showing it at its own size left
+    /// this one with the window drawn small in a field of dots. A resize one row smaller and
+    /// back counts as resizing, and tmux redraws the window at this size.
+    func claimSize() {
+        guard !isShell, case .live = state, claimTask == nil else { return }
+        let (c, r) = size
+        guard Self.sane(c, r), Self.sane(c, r - 1) else { return }
+        claimTask = Task { [weak self] in
+            self?.outbound?.yield(.resize(c, r - 1))
+            try? await Task.sleep(for: .milliseconds(150))
+            self?.outbound?.yield(.resize(c, r))
+            self?.claimTask = nil
+        }
+    }
+
     /// Filters out mid-layout sizes, like 0 rows, that tmux must never get.
     nonisolated static func sane(_ cols: Int, _ rows: Int) -> Bool { cols >= 10 && rows >= 4 }
 
@@ -153,7 +209,7 @@ final class TerminalSession: NSObject {
             return
         }
         if stale, task != nil { reconnect(); return }
-        guard task == nil else { return }
+        guard task == nil else { claimSize(); return }
         if !sized {
             guard waitingForSize == nil else { return }
             waitingForSize = Task { [weak self] in
@@ -173,7 +229,7 @@ final class TerminalSession: NSObject {
         outbound = continuation
         let (cols, rows) = (max(size.cols, 20), max(size.rows, 5))
         let host = host
-        let command = command
+        let command = hasAttached ? reconnectCommand : command
 
         task = Task { [weak self] in
             do {
@@ -186,7 +242,12 @@ final class TerminalSession: NSObject {
                     terminalPixelWidth: 0, terminalPixelHeight: 0,
                     terminalModes: SSHTerminalModes([:]))
                 try await client.withPTY(request, command: command) { @Sendable inbound, writer in
-                    await MainActor.run { if self?.generation == gen { self?.state = .live } }
+                    await MainActor.run {
+                        if self?.generation == gen {
+                            self?.hasAttached = true
+                            self?.state = .live
+                        }
+                    }
                     let pump = Task {
                         for await item in stream {
                             switch item {
@@ -200,6 +261,7 @@ final class TerminalSession: NSObject {
                     defer { pump.cancel() }
                     await MainActor.run { self?.sendCurrentSize() }
                     for try await chunk in inbound {
+                        if Task.isCancelled { break }
                         let buffer: ByteBuffer
                         switch chunk {
                         case .stdout(let b): buffer = b
@@ -207,7 +269,12 @@ final class TerminalSession: NSObject {
                         }
                         let bytes = Array(buffer.readableBytesView)
                         let out = bytes
-                        await MainActor.run { self?.view.feed(byteArray: out[...]) }
+                        let active = await MainActor.run { () -> Bool in
+                            guard let self, self.generation == gen else { return false }
+                            self.view.feed(byteArray: out[...])
+                            return true
+                        }
+                        if !active { break }
                     }
                 }
                 // A closed connection ends the PTY's output like a detach does, with no exit status.
@@ -257,6 +324,13 @@ final class TerminalSession: NSObject {
             self.stop()
             self.suspended = true
         }
+    }
+
+    /// Marks an off-screen terminal suspended so it only reconnects when brought back on screen.
+    func markSuspendedIfOffscreen() {
+        guard !isShell else { return }
+        stop()
+        suspended = true
     }
 
     func stop() {
@@ -396,12 +470,16 @@ final class TerminalRegistry {
         didSet { for t in terminals.values { t.setKeyBarVisible(showKeyBar) } }
     }
 
+    /// The session's terminal, opening a new one when the open one attached to an earlier
+    /// session by the same name, which was closed since.
     func terminal(for session: TmuxSession, host: Host, fontSize: CGFloat) -> TerminalSession {
-        if let t = terminals[session.id] {
+        if let t = terminals[session.id], t.attaches(to: session) {
             touch(session.id)
             return t
         }
-        return open(id: session.id, host: host, name: session.name, command: TmuxCommand(session).attach, fontSize: fontSize)
+        let t = open(id: session.id, host: host, name: session.name, command: TmuxCommand(session).attach, fontSize: fontSize)
+        t.created = session.created
+        return t
     }
 
     /// Attaches to the named session, or creates it and types `run` into its shell so the
@@ -410,9 +488,10 @@ final class TerminalRegistry {
                     host: Host, fontSize: CGFloat) -> (TerminalSession, String) {
         let id = TmuxSession.id(host: host.name, socket: nil, name: name)
         if let t = terminals[id], t.state != .ended(nil) { return (t, id) }
-        terminals[id] = nil
+        terminals.removeValue(forKey: id)?.stop()
         let cmd = TmuxCommand.newSession(name: name, directory: directory, run: run, createFolder: createFolder)
-        return (open(id: id, host: host, name: name, command: cmd, fontSize: fontSize), id)
+        let attach = TmuxCommand.attach(name: name)
+        return (open(id: id, host: host, name: name, command: cmd, reconnectCommand: attach, fontSize: fontSize), id)
     }
 
     /// Opens a login shell outside tmux in the shell's folder, making it first with `createFolder`
@@ -429,8 +508,9 @@ final class TerminalRegistry {
 
     /// Closes the least recently used tmux terminals past `maxOpen`; they reattach when shown again.
     /// Shells stay, since closing one ends it.
-    private func open(id: String, host: Host, name: String, command: String, isShell: Bool = false, fontSize: CGFloat) -> TerminalSession {
-        let t = TerminalSession(id: id, host: host, sessionName: name, command: command, isShell: isShell, fontSize: fontSize)
+    private func open(id: String, host: Host, name: String, command: String, reconnectCommand: String? = nil, isShell: Bool = false, fontSize: CGFloat) -> TerminalSession {
+        terminals.removeValue(forKey: id)?.stop()
+        let t = TerminalSession(id: id, host: host, sessionName: name, command: command, reconnectCommand: reconnectCommand, isShell: isShell, fontSize: fontSize)
         t.setKeyBarVisible(showKeyBar)
         terminals[id] = t
         touch(id)
@@ -449,16 +529,22 @@ final class TerminalRegistry {
         order.removeAll { $0 == id }
     }
 
-    /// Marks terminals stale after 20s away, since iOS suspends sockets and a dead connection looks open until used.
-    /// Also reapplies the palette, which the renderer can lose in the background.
+    /// Marks visible terminals stale after 20s away, since iOS suspends sockets and a dead
+    /// connection looks open until used. Off-screen terminals stay suspended until viewed so
+    /// foregrounding never reconnects hidden PTYs or drains sshd's channel budget.
     func resumeAll() {
         let away = backgroundedAt.map { Date.now.timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
         for t in terminals.values {
-            DispatchQueue.main.async { t.applyColors() }
-            if away > 20, case .live = t.state { t.stale = true }
-            if t.view.window != nil { t.refreshIfStale() }
-            t.resumeIfNeeded()
+            if t.view.window != nil {
+                DispatchQueue.main.async { t.applyColors() }
+                if away > 20, case .live = t.state { t.stale = true }
+                t.refreshIfStale()
+                t.resumeIfNeeded()
+                t.claimSize()
+            } else {
+                t.markSuspendedIfOffscreen()
+            }
         }
     }
 

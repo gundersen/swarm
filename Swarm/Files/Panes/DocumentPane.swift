@@ -12,6 +12,8 @@ struct DocumentPane: View {
         switch doc.kind {
         case .image:
             ImagePane(doc: doc, isRoot: isRoot, onClose: onClose)
+        case .video:
+            VideoPane(doc: doc, isRoot: isRoot, onClose: onClose)
         case .model:
             ModelPane(doc: doc, isRoot: isRoot, onClose: onClose)
         case .scad:

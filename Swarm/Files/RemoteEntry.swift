@@ -18,11 +18,17 @@ struct RemoteEntry: Identifiable, Hashable {
 
     static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "bmp"]
 
+    /// Videos the system player plays. MKV, AVI and WebM it can't, so those stay files to share.
+    static let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
+
+    /// A photo or video, which can go to the Photos library.
+    var isMedia: Bool { kind == .image || kind == .video }
+
     /// Files that aren't text, listed but not opened. Includes slicer projects and
     /// printer files.
     static let binaryExtensions: Set<String> = [
         "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "tar", "dmg", "pkg", "iso",
-        "mp4", "mov", "m4v", "mkv", "avi", "webm", "mp3", "m4a", "wav", "aac", "flac", "ogg", "opus", "caf",
+        "mkv", "avi", "webm", "mp3", "m4a", "wav", "aac", "flac", "ogg", "opus", "caf",
         "doc", "docx", "xls", "xlsx", "ppt", "pptx", "key", "pages", "numbers",
         "o", "a", "so", "dylib", "bin", "exe", "dll", "class", "jar", "wasm", "pyc",
         "pt", "pth", "ckpt", "safetensors", "onnx", "gguf", "npy", "npz", "pkl", "h5", "mlmodel", "mlpackage", "tflite",

@@ -12,6 +12,10 @@ final class ClaudeTranscriptParser: TranscriptParser {
     /// Reports already shown: a message from another session is recorded twice, queued and
     /// then delivered, and showed twice.
     private var reported: Set<String> = []
+    /// After a compaction Claude Code lists every task it holds, one task_status line each,
+    /// and writes no notification for a task that ended in the part it dropped.
+    private enum TaskListing { case idle, awaiting(Date?), reading(Set<String>, Date?) }
+    private var listing = TaskListing.idle
 
     /// A message sent while Claude works is recorded as a queued_command attachment
     /// when taken up, not as a user message.
@@ -23,9 +27,12 @@ final class ClaudeTranscriptParser: TranscriptParser {
         c.lineDate(lineDate)
         if let cwd = d["cwd"] as? String, !cwd.isEmpty { c.workingDirectory(cwd) }
         if type == "ai-title", let t = d["aiTitle"] as? String { c.title(t); return }
-        if type == "attachment", (d["isSidechain"] as? Bool) != true,
-           let att = d["attachment"] as? [String: Any], att["type"] as? String == "task_status",
-           let taskID = att["taskId"] as? String {
+        let mainThread = (d["isSidechain"] as? Bool) != true
+        let attachment = type == "attachment" && mainThread ? d["attachment"] as? [String: Any] : nil
+        let taskStatus = attachment?["type"] as? String == "task_status"
+        noteTaskListing(type: type, subtype: d["subtype"] as? String, mainThread: mainThread,
+                        taskID: taskStatus ? attachment?["taskId"] as? String : nil, taskStatus: taskStatus, into: c)
+        if taskStatus, let att = attachment, let taskID = att["taskId"] as? String {
             c.backgroundTask(taskID, BackgroundTask.Update(
                 kind: Self.taskKind(att["taskType"] as? String), title: att["description"] as? String,
                 status: Self.taskStatus(att["status"] as? String), outputFile: att["outputFilePath"] as? String, at: lineDate))
@@ -86,6 +93,11 @@ final class ClaudeTranscriptParser: TranscriptParser {
             case "text":
                 if let t = (block["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
                     c.assistant(t, id: id)
+                }
+            case "thinking":
+                // Claude records some thoughts as a summary, most as a signature alone.
+                if let t = (block["thinking"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+                    c.thinking(t, id: id)
                 }
             case "tool_use":
                 let call = Self.toolCall(block)
@@ -149,6 +161,28 @@ final class ClaudeTranscriptParser: TranscriptParser {
     }
 
     // MARK: - Background tasks
+
+    /// Follows the task list after a compaction: from the boundary, through the run of
+    /// task_status lines, to the first line after them, which sends the list.
+    private func noteTaskListing(type: String, subtype: String?, mainThread: Bool, taskID: String?,
+                                 taskStatus: Bool, into c: TranscriptBuilder) {
+        switch (listing, taskStatus) {
+        case (.reading(let ids, let at), false):
+            c.taskList(ids, at: at)
+            listing = .idle
+        case (.reading(var ids, let at), true):
+            if let taskID { ids.insert(taskID) }
+            listing = .reading(ids, at)
+        case (.awaiting(let at), true):
+            listing = .reading(taskID.map { [$0] } ?? [], at)
+        case (.awaiting, false) where type == "assistant":
+            // Claude went on without listing any: no list to go by.
+            listing = .idle
+        default:
+            break
+        }
+        if type == "system", subtype == "compact_boundary", mainThread { listing = .awaiting(lineDate) }
+    }
 
     /// A call that runs in the background: remembered until its result names the task.
     /// Stopping one marks it stopped.

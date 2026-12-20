@@ -1,5 +1,9 @@
 import SwiftUI
 import MarkdownUI
+import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#endif
 
 /// A text file to preview, edit, or both side by side, with ⌘E to toggle.
 struct TextPane: View {
@@ -32,6 +36,16 @@ struct TextPane: View {
     @State private var debounce: Task<Void, Never>?
     @Environment(\.isRegularWidth) private var isRegularWidth
     @Environment(\.panelShowsClose) private var hasClose
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.railSession) private var railSession
+    /// Multi-select state for picking Markdown blocks to copy or export.
+    @State private var selection = MarkdownBlockSelection()
+    @State private var drag = MarkdownDragTracker()
+    @GestureState private var selectionDragActive = false
+    /// Brief pill shown after copying a block, section, or document as an image.
+    @State private var copiedLabel: String?
+    /// Image tapped in the rendered Markdown, shown in a zoomable preview with Share.
+    @State private var previewImage: MarkdownPreviewImage?
     /// Wrap long lines, remembered per file extension.
     @State private var wrapLines = false
     /// Large type for notes on a call or a shared screen, per window.
@@ -58,7 +72,8 @@ struct TextPane: View {
                 .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
                 .documentBackground()
                 .onGeometryChange(for: Bool.self) { $0.size.width < 560 } action: { narrow = $0 }
-                .paneBar(title: doc.name, subtitle: subtitle, isRoot: isRoot, onClose: onClose) { paneActions }
+                .paneBar(title: doc.name, subtitle: subtitle, isRoot: isRoot, hasOwnMenu: true, onClose: onClose) { paneActions }
+                .environment(\.parentFolderShortcutEnabled, mode == .preview)
                 .background {
                     Button("") { toggleEdit() }
                         .keyboardShortcut("e", modifiers: .command)
@@ -72,17 +87,23 @@ struct TextPane: View {
                     }
                 }
         }
-        .animation(Motion.gentle, value: mode)
-        .onChange(of: mode) { _, new in if new == .preview { editLine = nil } }
+        .onChange(of: mode) { _, new in
+            if new == .preview { editLine = nil }
+            if new == .edit { selection.clear() }
+        }
+        .onChange(of: presenting) { _, on in if on { selection.clear() } }
         .animation(Motion.gentle, value: loaded)
         .animation(Motion.quick, value: doc.isDirty)
         .task(id: doc.id) {
+            selection.clear()
+            previewImage = nil
             wrapLines = UserDefaults.standard.object(forKey: wrapKey) as? Bool ?? wrapsByDefault
             if doc.text.isEmpty { await doc.load() }
             preview = doc.text
 
         }
         .reloadsFromHost(doc)
+        .onChange(of: doc.version) { _, _ in preview = doc.text }
         .onChange(of: doc.text) { _, new in
             debounce?.cancel()
             debounce = Task {
@@ -200,14 +221,35 @@ struct TextPane: View {
                         }))
                     Divider()
                 }
-                Button("Reload", systemImage: "arrow.clockwise") { Task { await doc.load(); preview = doc.text } }
+                Button("Reload", systemImage: "arrow.clockwise") { Task { await doc.reload() } }
+                    .keyboardShortcut("r", modifiers: .command)
+                if doc.isMarkdown, !presenting, mode != .edit {
+                    Button("Select…", systemImage: "checkmark.circle") {
+                        withAnimation(Motion.quick) { selection.begin() }
+                    }
+                }
                 Button("Copy Path", systemImage: "doc.on.doc") { Pasteboard.string = doc.path }
                 Button("Copy Contents", systemImage: "doc.on.clipboard") { Pasteboard.string = doc.text }
+                if doc.isMarkdown {
+                    Button("Copy as Rich Text", systemImage: "doc.richtext") {
+                        let (_, body) = FrontMatter.split(preview)
+                        Pasteboard.setMarkdownRichText(body)
+                        Haptics.success()
+                        flash("Copied rich text")
+                    }
+                    Button("Copy as Image", systemImage: "photo") { copyDocumentAsImage() }
+                    Button("Share Image…", systemImage: "square.and.arrow.up") { exportDocumentAsImage() }
+                }
                 DownloadButton(host: doc.host, path: doc.path)
                 if hasClose {
                     Divider()
                     Button("Close", systemImage: "xmark", action: onClose)
                 }
+                #if os(iOS)
+                if let railSession {
+                    RailSessionOverflowSection(id: railSession)
+                }
+                #endif
             } label: {
                 Image(systemName: "ellipsis")
             }
@@ -225,16 +267,16 @@ struct TextPane: View {
         } else {
             Group {
                 switch presenting ? .preview : mode {
-                case .preview: previewView
-                case .edit: editor
+                case .preview: previewView.transition(.opacity)
+                case .edit: editor.transition(.opacity)
                 case .split:
                     HStack(spacing: 0) {
                         editor.background(Theme.surface)
                         previewView
                     }
+                    .transition(.opacity)
                 }
             }
-            .transition(.opacity)
         }
     }
 
@@ -247,7 +289,7 @@ struct TextPane: View {
         if doc.isMarkdown {
             markdownView
         } else if doc.isHTML {
-            HTMLPreview(html: preview, path: doc.path, host: doc.host)
+            HTMLPreview(html: preview, path: doc.path, host: doc.host, version: doc.version)
         } else {
             CodeView(text: preview, fileName: doc.name, wrap: wrapLines,
                      fontSize: presenting ? Self.presenterSize - 6 : CodeView.fontSize,
@@ -258,33 +300,162 @@ struct TextPane: View {
         }
     }
 
+    private static let selectionSpace = "markdown.selection"
+
+    private var fileStem: String {
+        let stem = ((doc.name as NSString).deletingPathExtension)
+            .replacingOccurrences(of: #"[^A-Za-z0-9._-]+"#, with: "-", options: .regularExpression)
+        return stem.isEmpty ? "document" : stem
+    }
+
+    private var markdownBaseURL: URL {
+        URL(fileURLWithPath: (doc.path as NSString).deletingLastPathComponent, isDirectory: true)
+    }
+
     private var markdownView: some View {
         let (properties, body) = FrontMatter.split(preview)
         let bodyStart = preview.components(separatedBy: "\n").count - body.components(separatedBy: "\n").count + 1
         let blocks = MarkdownBlocks.split(body, firstLine: bodyStart)
-        let base = URL(fileURLWithPath: (doc.path as NSString).deletingLastPathComponent, isDirectory: true)
+        let base = markdownBaseURL
+        let selecting = selection.isActive && !presenting
         return ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
                 if !properties.isEmpty { FrontMatterView(properties: properties) }
-                #if os(macOS)
-                if !presenting, body.utf8.count <= Self.selectableLimit {
-                    selectableBlocks(blocks)
-                } else {
-                    blockViews(blocks, all: blocks, base: base)
+                // A view per block, so each can open the editor at its line or be selected for export.
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                        let isChosen = selecting && selection.selected.contains(block.id)
+                        let topPad = index == 0 ? 0 : max(Self.topMargin(block, size: bodySize) - Self.bottomMargin(blocks[index - 1], size: bodySize), 0)
+                        let bottomPad = index == blocks.count - 1 ? 0 : Self.bottomMargin(block, size: bodySize)
+                        HStack(alignment: .top, spacing: Space.m) {
+                            if selecting {
+                                Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
+                                    .font(.title3)
+                                    .foregroundStyle(isChosen ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.tertiary))
+                                    .padding(.top, 2)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.75)))
+                            }
+                            Markdown(MarkdownDepth.bounded(Self.stripHTML(block.text)), baseURL: base)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .environment(\.selectMarkdownBlock, (presenting || selecting) ? nil : {
+                                    withAnimation(Motion.quick) { selection.begin(with: block.id) }
+                                })
+                                .allowsHitTesting(!selecting)
+                        }
+                        .padding(.top, topPad)
+                        .padding(.bottom, bottomPad)
+                        .background {
+                            if isChosen {
+                                RoundedRectangle.rounded(Radius.m)
+                                    .fill(Theme.accent.opacity(0.08))
+                                    .padding(.horizontal, -Space.s)
+                                    .padding(.top, max(topPad - Space.xs, 0))
+                                    .padding(.bottom, max(bottomPad - Space.xs, 0))
+                            }
+                        }
+                        .menu(enabled: !presenting && !selecting) {
+                            blockMenuItems(block: block, index: index, blocks: blocks, body: body, properties: properties)
+                        } preview: {
+                            MessageMenuPreview(maxWidth: isRegularWidth ? 480 : 340, maxHeight: 300,
+                                               background: Theme.document, padding: Space.l) {
+                                Markdown(MarkdownDepth.bounded(Self.stripHTML(block.text)), baseURL: base)
+                                    .markdownImageProvider(RemoteImageProvider(host: doc.host))
+                                    .markdownTheme(.swarm)
+                                    .markdownCodeSyntaxHighlighter(.swarm)
+                            }
+                        }
+                        #if os(iOS)
+                        .overlay {
+                            if selecting {
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        withAnimation(Motion.quick) {
+                                            selection.toggle(block.id, in: blocks, extendingRange: false)
+                                        }
+                                    }
+                            }
+                        }
+                        #endif
+                        .onGeometryChange(for: ClosedRange<CGFloat>.self) { proxy in
+                            let r = proxy.frame(in: .named(Self.selectionSpace))
+                            return r.minY...r.maxY
+                        } action: { range in
+                            drag.frames[block.id] = range
+                        }
+                        .onGeometryChange(for: CGFloat?.self) { proxy in
+                            block.heading == nil ? nil : proxy.frame(in: .named(KeyScrolling.space)).minY
+                        } action: { headingTops[block.line] = $0 }
+                    }
                 }
-                #else
-                blockViews(blocks, all: blocks, base: base)
-                #endif
+                .coordinateSpace(name: Self.selectionSpace)
+                .overlay(alignment: .leading) {
+                    if selecting {
+                        #if os(macOS)
+                        Color.clear
+                            .padding(.horizontal, -Space.gutter)
+                            .contentShape(Rectangle())
+                            .gesture(selectionDragGesture(blocks: blocks, minimumDistance: 0))
+                        #else
+                        Color.clear
+                            .frame(width: 44)
+                            .contentShape(Rectangle())
+                            .onTapGesture(coordinateSpace: .named(Self.selectionSpace)) { location in
+                                guard let hit = drag.blockID(at: location.y, in: blocks, clamped: false) else { return }
+                                withAnimation(Motion.quick) {
+                                    selection.toggle(hit, in: blocks, extendingRange: false)
+                                }
+                            }
+                            .gesture(selectionDragGesture(blocks: blocks, minimumDistance: 6))
+                        #endif
+                    }
+                }
+                .onChange(of: selecting) { _, active in
+                    if !active { drag.reset() }
+                }
+                .onChange(of: selectionDragActive) { wasActive, active in
+                    if wasActive && !active { drag.reset() }
+                }
+                .markdownImageProvider(RemoteImageProvider(host: doc.host, onOpen: selecting ? nil : { previewImage = $0 }))
+                .markdownTheme(presenting ? .presenter : .swarm)
+                .environment(\.markdownSource, preview)
+                .markdownCodeSyntaxHighlighter(.swarm)
+                .textSelection(.enabled).selectableTextTint()
             }
                 .frame(maxWidth: Space.readable * bodySize / Self.baseSize, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnWidth = $0 }
                 .environment(\.markdownColumnWidth, columnWidth)
                 .padding(.horizontal, Space.gutter)
                 .padding(.top, Space.l)
-                .padding(.bottom, Space.xxl)
+                .padding(.bottom, selecting ? Space.xxl + 56 : Space.xxl)
                 .frame(maxWidth: .infinity)
                 .coordinateSpace(.named(KeyScrolling.space))
         }
+        .overlay(alignment: .bottom) {
+            if selecting {
+                MarkdownSelectionBar(
+                    blocks: blocks,
+                    selection: selection,
+                    fileStem: fileStem,
+                    baseURL: base,
+                    host: doc.host,
+                    textSize: bodySize
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let copiedLabel {
+                Text(copiedLabel)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, Space.l)
+                    .frame(height: 36)
+                    .glassEffect(.regular, in: .capsule)
+                    .padding(.bottom, Space.l)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(Motion.quick, value: selecting)
+        .animation(Motion.quick, value: copiedLabel)
         .keyScrolling(stops: presenting ? Array(headingTops.values) : nil)
         #if os(macOS)
         .scrollTopFade()
@@ -292,64 +463,187 @@ struct TextPane: View {
         .background(Theme.document)
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == nil || url.isFileURL {
-                // The native view hands over links unresolved, so a relative one still has its escapes
-                // (My%20Note.md, Notes%23Draft.md). Its path is decoded and leaves out any #fragment;
-                // a bare #anchor has no path and goes nowhere.
-                if !url.path.isEmpty { onOpenLink(url.path) }
+                onOpenLink(url.isFileURL ? url.path : url.relativeString)
                 return .handled
             }
             return url.isSafeToOpenExternally ? .systemAction : .discarded
         })
+        #if os(iOS)
+        .fullScreenCover(item: $previewImage) { item in
+            MarkdownImagePreview(
+                initial: item,
+                allPaths: MarkdownExport.imagePaths(in: preview, baseURL: base),
+                host: doc.host
+            ) { previewImage = nil }
+        }
+        #else
+        .sheet(item: $previewImage) { item in
+            MarkdownImagePreview(
+                initial: item,
+                allPaths: MarkdownExport.imagePaths(in: preview, baseURL: base),
+                host: doc.host
+            ) { previewImage = nil }
+            .frame(minWidth: 760, idealWidth: 960, minHeight: 540, idealHeight: 720)
+        }
+        #endif
     }
 
-    #if os(macOS)
-    /// Past this many bytes a document keeps a view per block: one native view lays out the
-    /// whole run at once, which stalls opening and resizing a very large file.
-    static let selectableLimit = 200_000
+    private func blockMenuItems(
+        block: MarkdownBlock,
+        index: Int,
+        blocks: [MarkdownBlock],
+        body: String,
+        properties: [FrontMatter.Property]
+    ) -> [MenuAction] {
+        let sectionMarkdown = Self.section(around: index, in: blocks, source: preview)
+        let stem = fileStem
+        let copyAs: [MenuAction] = [
+            MenuAction("Plain Text", symbol: "doc.plaintext") {
+                Pasteboard.string = MessageCopy.plainText(sectionMarkdown)
+                Haptics.success()
+                flash("Copied plain text")
+            },
+            MenuAction("Markdown", symbol: "text.document") {
+                Pasteboard.string = sectionMarkdown
+                Haptics.success()
+                flash("Copied Markdown")
+            },
+            MenuAction("Image", symbol: "photo") {
+                copyMarkdownAsImage(sectionMarkdown)
+            },
+        ]
+        let share: [MenuAction] = [
+            MenuAction("Image…", symbol: "photo") {
+                shareMarkdownAsImage(sectionMarkdown)
+            },
+            MenuAction("Markdown…", symbol: "text.document") {
+                Haptics.tap()
+                ThreadExport.export(Data(sectionMarkdown.utf8), suggestedName: "\(stem).md", contentType: .plainText)
+            },
+        ]
+        return [
+            MenuAction("Edit", symbol: "pencil") { edit(at: block.line) },
+            MenuAction("Copy Section", symbol: "doc.on.doc") {
+                Pasteboard.setMarkdownRichText(sectionMarkdown)
+                Haptics.success()
+                flash("Copied section")
+            },
+            MenuAction("Copy As", symbol: "square.on.square", children: copyAs),
+            MenuAction("Share", symbol: "square.and.arrow.up", children: share),
+            MenuAction("Select…", symbol: "checkmark.circle") {
+                withAnimation(Motion.quick) { selection.begin(with: block.id) }
+            },
+        ]
+    }
 
-    /// Runs of text blocks as one native text view each, so a drag selects across paragraphs and
-    /// DysLex can read a whole document; blocks with images keep MarkdownUI, which draws them.
-    private func selectableBlocks(_ blocks: [MarkdownBlock]) -> some View {
-        let base = URL(fileURLWithPath: (doc.path as NSString).deletingLastPathComponent, isDirectory: true)
-        let runs = MarkdownBlocks.textRuns(blocks.map { MarkdownBlock(line: $0.line, text: Self.stripHTML($0.text), heading: $0.heading) })
-        return VStack(alignment: .leading, spacing: Space.m) {
-            ForEach(runs) { run in
-                if run.isImage {
-                    blockViews(run.blocks, all: blocks, base: base)
-                } else {
-                    SelectableReply(source: run.text, size: bodySize, finding: nil)
+    private func selectionDragGesture(blocks: [MarkdownBlock], minimumDistance: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: minimumDistance, coordinateSpace: .named(Self.selectionSpace))
+            .updating($selectionDragActive) { _, active, _ in active = true }
+            .onChanged { value in
+                if drag.startID == nil {
+                    guard let hit = drag.blockID(at: value.startLocation.y, in: blocks, clamped: false) else { return }
+                    #if os(macOS)
+                    let extend = NSEvent.modifierFlags.contains(.shift)
+                    #else
+                    let extend = false
+                    #endif
+                    drag.snapshot = selection.selected
+                    if extend, let anchor = selection.anchorID {
+                        drag.startID = anchor
+                        drag.adding = true
+                        drag.lastHoverID = hit
+                        withAnimation(Motion.quick) {
+                            selection.applyDrag(from: anchor, to: hit, in: blocks, base: drag.snapshot, adding: true)
+                        }
+                    } else {
+                        drag.startID = hit
+                        drag.adding = !selection.selected.contains(hit)
+                        drag.lastHoverID = hit
+                        withAnimation(Motion.quick) {
+                            selection.applyDrag(from: hit, to: hit, in: blocks, base: drag.snapshot, adding: drag.adding)
+                        }
+                    }
+                    if let current = drag.blockID(at: value.location.y, in: blocks, clamped: true),
+                       current != drag.lastHoverID, let start = drag.startID {
+                        drag.lastHoverID = current
+                        withAnimation(Motion.quick) {
+                            selection.applyDrag(from: start, to: current, in: blocks, base: drag.snapshot, adding: drag.adding)
+                        }
+                    }
+                    return
+                }
+                guard let start = drag.startID,
+                      let hover = drag.blockID(at: value.location.y, in: blocks, clamped: true),
+                      hover != drag.lastHoverID else { return }
+                drag.lastHoverID = hover
+                withAnimation(Motion.quick) {
+                    selection.applyDrag(from: start, to: hover, in: blocks, base: drag.snapshot, adding: drag.adding)
                 }
             }
+            .onEnded { _ in
+                if let end = drag.lastHoverID ?? drag.startID {
+                    selection.anchorID = end
+                }
+                drag.reset()
+            }
+    }
+
+    private func copyMarkdownAsImage(_ markdown: String, frontMatter: [FrontMatter.Property] = []) {
+        let base = markdownBaseURL
+        let host = doc.host
+        let size = bodySize
+        let scheme = colorScheme
+        Task {
+            guard let png = await MarkdownExport.renderPNG(
+                markdown: markdown,
+                frontMatter: frontMatter,
+                baseURL: base,
+                host: host,
+                textSize: size,
+                colorScheme: scheme
+            ) else { return }
+            Pasteboard.setImage(png, ext: "png")
+            Haptics.success()
+            flash("Copied image")
         }
     }
-    #endif
 
-    /// A view per block, so each can open the editor at its line.
-    /// `all` is the whole document's blocks, so Copy Section finds headings outside `blocks`.
-    private func blockViews(_ blocks: [MarkdownBlock], all: [MarkdownBlock], base: URL) -> some View {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                        Markdown(Self.stripHTML(block.text), baseURL: base)
-                            // Margins collapse as in one view: the larger of the two, not both.
-                            .padding(.top, index == 0 ? 0 : max(Self.topMargin(block, size: bodySize) - Self.bottomMargin(blocks[index - 1], size: bodySize), 0))
-                            .padding(.bottom, index == blocks.count - 1 ? 0 : Self.bottomMargin(block, size: bodySize))
-                            .textMenu(presenting ? [] : [
-                                TextMenuItem(title: "Edit", symbol: "pencil") { edit(at: block.line) },
-                                TextMenuItem(title: "Copy Section", symbol: "text.page") {
-                                    let at = all.firstIndex { $0.id == block.id } ?? index
-                                    Pasteboard.string = Self.section(around: at, in: all, source: preview)
-                                },
-                                TextMenuItem(title: "Copy Document", symbol: "doc.on.clipboard") { Pasteboard.string = preview },
-                            ])
-                            .onGeometryChange(for: CGFloat?.self) { proxy in
-                                block.heading == nil ? nil : proxy.frame(in: .named(KeyScrolling.space)).minY
-                            } action: { headingTops[block.line] = $0 }
-                    }
-                }
-                .markdownImageProvider(RemoteImageProvider(host: doc.host))
-                .markdownTheme(presenting ? .presenter : .swarm)
-                .markdownCodeSyntaxHighlighter(.swarm)
-                .textSelection(.enabled).selectableTextTint()
+    private func copyDocumentAsImage() {
+        let (properties, body) = FrontMatter.split(preview)
+        copyMarkdownAsImage(body, frontMatter: properties)
+    }
+
+    private func shareMarkdownAsImage(_ markdown: String, frontMatter: [FrontMatter.Property] = []) {
+        let base = markdownBaseURL
+        let host = doc.host
+        let size = bodySize
+        let scheme = colorScheme
+        let stem = fileStem
+        Task {
+            guard let png = await MarkdownExport.renderPNG(
+                markdown: markdown,
+                frontMatter: frontMatter,
+                baseURL: base,
+                host: host,
+                textSize: size,
+                colorScheme: scheme
+            ) else { return }
+            Haptics.tap()
+            ThreadExport.export(png, suggestedName: "\(stem).png", contentType: .png)
+        }
+    }
+
+    private func exportDocumentAsImage() {
+        let (properties, body) = FrontMatter.split(preview)
+        shareMarkdownAsImage(body, frontMatter: properties)
+    }
+
+    private func flash(_ message: String) {
+        copiedLabel = message
+        Task {
+            try? await Task.sleep(for: .seconds(1.4))
+            if copiedLabel == message { copiedLabel = nil }
+        }
     }
 
     /// The source from the heading over a block to the next heading at its level or above;
@@ -390,7 +684,7 @@ struct TextPane: View {
 
     /// Strips HTML outside fenced code, since MarkdownUI shows it literally: <img> becomes
     /// a markdown image, other tags drop, and the blank runs they leave collapse to one.
-    static func stripHTML(_ md: String) -> String {
+    nonisolated static func stripHTML(_ md: String) -> String {
         var out = md
         out = out.replacingOccurrences(of: #"<!--[\s\S]*?-->"#, with: "", options: .regularExpression)
         out = imagesAsMarkdown(out)
@@ -420,7 +714,7 @@ struct TextPane: View {
 
     /// <img> as a markdown image. A width (24% or 300) rides along in the URL's fragment,
     /// where `MarkdownImage` reads it, since markdown has no image size.
-    static func imagesAsMarkdown(_ md: String) -> String {
+    nonisolated static func imagesAsMarkdown(_ md: String) -> String {
         let tag = /<img\b[^>]*>/
         return md.replacing(tag) { match in
             let html = String(match.output)

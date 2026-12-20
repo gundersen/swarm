@@ -10,4 +10,8 @@ SWARM_HOST_SUFFIX =
 SWARM_USER =
 SWARM_START_FOLDER = ~/Developer
 
+// The build number. scripts/build.sh sets it to when HEAD was committed (yymmdd.HHMM, UTC),
+// so every build of a newer commit has a higher one; a build from Xcode keeps this.
+CURRENT_PROJECT_VERSION = 1
+
 #include? "Local.xcconfig"

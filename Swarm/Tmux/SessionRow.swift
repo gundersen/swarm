@@ -6,7 +6,6 @@ import SwiftUI
 /// skips the rows that didn't change.
 struct SessionRow: View, Equatable {
     let session: TmuxSession
-    let isOpen: Bool
     var isUnread = false
     var isSelected = false
     var tag: SessionTag? = nil
@@ -19,11 +18,11 @@ struct SessionRow: View, Equatable {
     var shortcut: Int? = nil
     /// Opens the Tag sheet, from the icon or dot.
     var editTag: (() -> Void)? = nil
-    var headlineLines = 4
+    var headlineLines = 2
 
     /// Leaves out `editTag`: a closure can't be compared, and it only ever opens this session's sheet.
     nonisolated static func == (a: SessionRow, b: SessionRow) -> Bool {
-        a.session == b.session && a.isOpen == b.isOpen && a.isUnread == b.isUnread && a.isSelected == b.isSelected
+        a.session == b.session && a.isUnread == b.isUnread && a.isSelected == b.isSelected
             && a.tag == b.tag && a.icon == b.icon && a.lastActive == b.lastActive && a.machineSymbol == b.machineSymbol
             && a.shortcut == b.shortcut && a.headlineLines == b.headlineLines
     }
@@ -67,17 +66,14 @@ struct SessionRow: View, Equatable {
 
 
                 if let detail {
-                    Text(detail)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(headlineLines)
+                    SidebarDetailLine(detail: detail, lineLimit: headlineLines)
                         .transition(.opacity)
                 }
 
                 HStack(spacing: Space.m) {
                     Label(session.hostLabel, systemImage: machineSymbol)
                     if let agent = session.agent {
-                        Label { Text(agent.command) } icon: { agent.mark.view(size: 11) }
+                        Label { Text(agent.rowLabel) } icon: { agent.mark.view(size: 11) }
                     } else if !session.command.isEmpty {
                         Label(session.command, systemImage: "terminal")
                     }
@@ -92,18 +88,29 @@ struct SessionRow: View, Equatable {
         .accessibilityElement(children: .combine)
     }
 
-    /// The line under the name: the question when it needs you, a terminal job's latest
-    /// output while it works, or the latest words when unread. Nil for a working agent.
-    private func detailLine(state: AgentState, fresh: Bool) -> String? {
+    /// What the detail line under a session's name shows.
+    enum Detail: Equatable {
+        case needsYou(String)
+        case notice(String)
+        case working(String)
+        case unread(String)
+    }
+
+    /// The line under the name: the question when it needs you, a terminal warning when blocked,
+    /// a terminal job's latest output while it works, or a clean preview when unread. Nil for a working agent.
+    func detailLine(state: AgentState, fresh: Bool) -> Detail? {
         switch state {
         case .needsYou:
-            return session.screen.prompt?.question ?? session.screen.signIn?.message ?? state.label
+            return .needsYou(session.screen.prompt?.question ?? session.screen.signIn?.message ?? state.label)
         case .working:
-            guard !session.isAgent else { return nil }
-            return session.informativeHeadline
+            guard !session.isAgent, let headline = session.informativeHeadline else { return nil }
+            return .working(headline)
         case .idle, .none:
-            guard isUnread else { return nil }
-            return session.news
+            if let notice = session.screen.notice?.trimmingCharacters(in: .whitespacesAndNewlines), !notice.isEmpty {
+                return .notice(notice)
+            }
+            guard isUnread, let news = session.news else { return nil }
+            return .unread(news)
         }
     }
 
@@ -120,6 +127,7 @@ struct SessionRow: View, Equatable {
 /// holding ⌘ redraws these and not the list.
 private struct RowStateOrAge: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.sidebarVisible) private var sidebarVisible
     let state: AgentState
     let lastActive: Date
     let shortcut: Int?
@@ -128,13 +136,14 @@ private struct RowStateOrAge: View {
         let key = shortcut != nil && model.commandHeld ? shortcut : nil
         Group {
             if state == .working || state == .needsYou {
-                StatusIndicator(state: state)
+                StatusIndicator(state: state, running: sidebarVisible)
                     .transition(.opacity.combined(with: .scale(scale: 0.6)))
             } else {
                 AgeText(date: lastActive)
                     .transition(.opacity)
             }
         }
+        .animation(sidebarVisible ? Motion.quick : nil, value: state)
         .opacity(key == nil ? 1 : 0)
         .overlay(alignment: .trailing) {
             if let key {
@@ -142,5 +151,53 @@ private struct RowStateOrAge: View {
                     .transition(.opacity)
             }
         }
+    }
+}
+
+/// Renders the row's status or preview line with smooth opacity crossfades when the sidebar is settled.
+private struct SidebarDetailLine: View {
+    @Environment(\.sidebarVisible) private var sidebarVisible
+    let detail: SessionRow.Detail
+    let lineLimit: Int
+
+    var body: some View {
+        Group {
+            switch detail {
+            case .working(let text):
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
+                    .animation(sidebarVisible ? Motion.quick : nil, value: text)
+            case .needsYou(let text):
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.attention)
+                    .lineLimit(lineLimit)
+                    .contentTransition(.opacity)
+                    .animation(sidebarVisible ? Motion.quick : nil, value: text)
+            case .notice(let text):
+                HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.attention)
+                    Text(text)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(lineLimit)
+                        .contentTransition(.opacity)
+                }
+                .animation(sidebarVisible ? Motion.quick : nil, value: text)
+            case .unread(let text):
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(lineLimit)
+                    .contentTransition(.opacity)
+                    .animation(sidebarVisible ? Motion.quick : nil, value: text)
+            }
+        }
+        .animation(sidebarVisible ? Motion.quick : nil, value: detail)
     }
 }

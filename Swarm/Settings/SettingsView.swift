@@ -16,6 +16,7 @@ struct GeneralRows: View {
         @Bindable var hosts = model.hosts
         @Bindable var prefs = model.prefs
         AppearancePicker()
+        TerminalAppearancePicker()
         Picker("Default Host", selection: $hosts.defaultHostName) {
             ForEach(hosts.hosts) { Text($0.name).tag($0.name) }
         }
@@ -27,10 +28,21 @@ struct GeneralRows: View {
         }
         #if os(macOS)
         EditorPicker()
-        CommandReturnToggle()
         #endif
         PersonalDataToggle()
         FollowOpenSessionToggle()
+        #if os(iOS)
+        SwipeBetweenSessionsToggle()
+        #endif
+        LabeledContent("Version", value: Self.version)
+    }
+
+    /// "1.0 (261209.0918)": the version and the build number, when the commit built was made (UTC).
+    static var version: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(short) (\(build))"
     }
 }
 
@@ -44,14 +56,13 @@ private struct FollowOpenSessionToggle: View {
     }
 }
 
-#if os(macOS)
-/// Off: Return sends and Shift-Return makes a new line. On: Return makes a new line.
-private struct CommandReturnToggle: View {
-    @AppStorage(DefaultsKey.commandReturnSends) private var on = false
+#if os(iOS)
+/// Sideways flick across a session to step to the next or previous one. Off by default.
+private struct SwipeBetweenSessionsToggle: View {
+    @AppStorage(DefaultsKey.swipeBetweenSessions) private var on = false
 
     var body: some View {
-        Toggle("Send with Command-Return", isOn: $on)
-            .help("Return makes a new line, and Command-Return sends.")
+        Toggle("Swipe Between Sessions", isOn: $on)
     }
 }
 #endif
@@ -63,6 +74,27 @@ private struct PersonalDataToggle: View {
     var body: some View {
         Toggle("Check Drafts for Personal Data", isOn: $on)
             .help("Looks for names, emails and numbers in what you type, on this device, before you send it.")
+    }
+}
+
+/// Conversation behavior: how messages send and scrolling on new messages.
+struct ConversationRows: View {
+    @AppStorage(DefaultsKey.sendWithReturn) private var sendWithReturn = false
+    @AppStorage(DefaultsKey.scrollToLatest) private var scrollToLatest = false
+
+    var body: some View {
+        Section {
+            Picker("Send Message", selection: $sendWithReturn) {
+                Text("Command-Return").tag(false)
+                Text("Return").tag(true)
+            }
+            Toggle("Scroll to Latest Message", isOn: $scrollToLatest)
+                .help("Scroll to the bottom when a new message arrives, even when scrolled up.")
+        } footer: {
+            Text(sendWithReturn
+                 ? "Return sends. Shift-Return starts a new line."
+                 : "Return starts a new line. Command-Return sends.")
+        }
     }
 }
 
@@ -484,6 +516,7 @@ struct SettingsView: View {
     private func summary(_ page: SettingsPage) -> String {
         switch page {
         case .general: ""
+        case .conversation: ""
         case .notifications: NotifySettings.shared.enabled ? "On" : "Off"
         case .hosts: model.hosts.hosts.count == 1 ? "1 host" : "\(model.hosts.hosts.count) hosts"
         case .devices: model.access.devices.isEmpty ? "" : (model.access.devices.count == 1 ? "1 device" : "\(model.access.devices.count) devices")
@@ -500,6 +533,8 @@ private struct SettingsPageView: View {
         switch page {
         case .general:
             Form { Section { GeneralRows() } }
+        case .conversation:
+            Form { ConversationRows() }
         case .notifications:
             Form { NotificationRows() }
         case .hosts:

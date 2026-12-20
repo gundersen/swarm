@@ -101,6 +101,7 @@ struct MediaViewer: View {
                 ZoomableImage(image: image, inset: inset)
                     .contextMenu {
                         Button("Copy Image", systemImage: "doc.on.doc") { Pasteboard.setImage(image) }
+                            .tint(.primary)
                     }
             } else {
                 Loading()

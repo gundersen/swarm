@@ -9,7 +9,7 @@ import Foundation
 final class ChannelBudget: @unchecked Sendable {
     static let sessions = 10
     static let mostCommands = 8
-    static let fewestCommands = 3
+    static let fewestCommands = 1
 
     private let lock = NSLock()
     private var running = 0

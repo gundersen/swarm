@@ -58,3 +58,34 @@ struct SidebarEntries {
         }
     }
 }
+
+extension SidebarEntries {
+    /// The shells a row dropped at `destination` lands above: the run of shells that starts
+    /// there, the one at the top of the list included. Each hangs under the row above it, so
+    /// unless it moves under the dropped row, it would stay above it.
+    func shells(at destination: Int, movingFrom from: Int) -> [AppShell] {
+        var out: [AppShell] = []
+        var i = destination
+        while entries.indices.contains(i), i != from, case .shell(let shell) = entries[i] {
+            out.append(shell)
+            i += 1
+        }
+        let run = Set(out.map(\.id))
+        // A shell under another in the run moves with it.
+        return out.filter { shell in !(shell.place?.after.map(run.contains) ?? false) }
+    }
+}
+
+extension SidebarEntries {
+    /// A row as the list draws it, keyed by the row and its slice of a group card.
+    struct Drawn: Identifiable {
+        let entry: SidebarEntry
+        let card: GroupCardSlice.Piece?
+        var id: String { "\(entry.id)#\(card.map { "\($0)" } ?? "")" }
+    }
+
+    /// The entries keyed by their card slice too, so a row whose slice changes gets a new cell:
+    /// the list keeps a moved cell's background, so a row dragged into a group kept the
+    /// background it had outside it.
+    var rows: [Drawn] { entries.map { Drawn(entry: $0, card: cards[$0.id]) } }
+}

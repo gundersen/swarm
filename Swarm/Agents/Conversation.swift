@@ -42,21 +42,37 @@ final class Conversation: ScreenShowing {
     /// The version of the reader's last change shown.
     @ObservationIgnored private var shownVersion = 0
     @ObservationIgnored private var unreadCache: (readTo: Double, version: Int, value: (id: String, count: Int)?)?
+    /// Merged queued user turns split back into individual bubbles, keyed by the transcript block id.
+    @ObservationIgnored private var mergedUserSplits: [String: [String]] = [:]
 
     // MARK: - The screen
 
     private(set) var working = false
+    /// What the agent's screen says it is doing right now ("Reading file…").
+    private(set) var status: String?
+    /// When the agent last showed it was moving: a new item in its thread, tokens or other
+    /// news on its status line, or starting to work. Not the seconds its spinner counts.
+    private(set) var movedAt = Date.now
+    @ObservationIgnored private var shownProgress = ""
     private(set) var prompt: AgentPrompt?
     private(set) var signIn: AgentSignIn?
+    private(set) var notice: String?
+    /// Another of the agent's conversations waiting on you, off screen, as agy's Agent View lists it.
+    private(set) var waiting: String?
     private(set) var suggestion: String?
     private(set) var screenTail: [String] = []
     private(set) var activeAgents: [String] = []
     private(set) var backgroundCount = 0
     private(set) var footer: [String] = []
+    private(set) var screenQueued: [String] = []
     private(set) var mode: AgentMode?
     /// The model and effort from the agent's screen or transcript, for agents without a status line.
     private(set) var screenModel: String?
     private(set) var screenEffort: String?
+    /// A model or effort just picked here, shown until the agent's own report moves: Claude's
+    /// status line only catches up after its next reply, and its transcript doesn't record it.
+    private var pickedModel: Picked?
+    private var pickedEffort: Picked?
     @ObservationIgnored private var pane: String?
 
     // MARK: - The views' own
@@ -80,9 +96,25 @@ final class Conversation: ScreenShowing {
         input.screen = self
     }
 
-    /// The model to show: the status line's, else the screen's or transcript's.
-    var modelName: String? { usage?.model ?? screenModel }
-    var effortName: String? { usage?.effort ?? screenEffort }
+    /// The model to show: one just picked here, else the status line's, else the screen's or
+    /// transcript's.
+    var modelName: String? { pickedModel.shown(over: reportedModel) }
+    var effortName: String? { pickedEffort.shown(over: reportedEffort) }
+    private var reportedModel: String? { usage?.model ?? screenModel }
+    private var reportedEffort: String? { usage?.effort ?? screenEffort }
+
+    /// A value picked here and what the agent reported when it was picked.
+    struct Picked: Equatable {
+        let value: String
+        let over: String?
+    }
+
+    /// Drops a pick once the agent reports something else than it did then, so a later
+    /// change made in the terminal shows, even one back to the old value.
+    private func settlePicks() {
+        if let pick = pickedModel, pick.over != reportedModel { set(\.pickedModel, nil) }
+        if let pick = pickedEffort, pick.over != reportedEffort { set(\.pickedEffort, nil) }
+    }
     var usage: SessionUsage? { extras.usage }
     var account: AgentAccount? { extras.account }
     var apiKeyNote: APIKeyNote? { source.apiKeyNote }
@@ -91,16 +123,42 @@ final class Conversation: ScreenShowing {
     var tookPendingPlace: Set<String> { input.pending.tookPlace }
     var isAnswering: Bool { input.isAnswering }
     var sendingQueued: Bool { input.sendingQueued }
+    var sendingQueuedID: PendingMessage.ID? { input.sendingQueuedID }
 
     /// One of your messages split into typed words and pasted blocks, the way this agent records pastes.
     func segments(of text: String) -> [MessageSegment] { source.segments(of: text) }
     var blocked: Bool { input.blocked }
     var shownFooter: [String] { agent.footer(footer, runningAgents: runningTasks.filter { $0.kind == .agent }, now: .now) }
+    /// Screen-listed subagents not already represented by a running `.agent` task in the transcript,
+    /// avoiding duplicate rows and double-counting when the terminal footer truncates a subagent's title.
+    var unrecordedActiveAgents: [String] {
+        Self.deduplicatedAgents(screen: activeAgents, recorded: runningTasks)
+    }
+
+    nonisolated static func deduplicatedAgents(screen: [String], recorded: [BackgroundTask]) -> [String] {
+        let known = recorded.filter { $0.kind == .agent }.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        return screen.filter { line in
+            let key = line.trimmingCharacters(in: CharacterSet(charactersIn: ".… ")).lowercased()
+            guard !key.isEmpty else { return false }
+            return !known.contains { $0 == key || $0.hasPrefix(key) || key.hasPrefix($0) }
+        }
+    }
+
     /// Anything running beside the conversation: background tasks or subagents.
-    var hasBackgroundWork: Bool { !footer.isEmpty || !runningTasks.isEmpty || !activeAgents.isEmpty || backgroundCount > 0 }
+    var hasBackgroundWork: Bool { !footer.isEmpty || !runningTasks.isEmpty || !unrecordedActiveAgents.isEmpty || backgroundCount > 0 }
+    /// An incomplete plan checklist from the agent.
+    var hasActivePlan: Bool { !todos.isEmpty && todos.contains { $0.status != .completed } }
+    /// Finished tasks still fresh enough to show at `now`. Never expire while the agent is actively working.
+    func visibleFinishedTasks(at now: Date) -> [BackgroundTask] {
+        BackgroundTask.isFinishedExpired(finishedTasks, hasRunning: hasBackgroundWork || working, now: now) ? [] : finishedTasks
+    }
+    /// Whether the activity strip above the composer has anything to show at `now`.
+    func showsActivityStrip(at now: Date) -> Bool {
+        hasActivePlan || hasBackgroundWork || !visibleFinishedTasks(at: now).isEmpty
+    }
     /// How many things run beside the conversation: the agent's own count, which includes its
     /// subagents, or the app's count when that is larger.
-    var backgroundWorkCount: Int { max(runningTasks.count + activeAgents.count, backgroundCount) }
+    var backgroundWorkCount: Int { max(runningTasks.count + unrecordedActiveAgents.count, backgroundCount) }
     var canSwitchMode: Bool { source.modeKey != nil }
     var models: [(name: String, title: String)] { source.models }
     var effortLevels: [String] { source.effortLevels }
@@ -114,6 +172,9 @@ final class Conversation: ScreenShowing {
     /// so the session went on following in the background and the app slowed the longer it ran.
     @ObservationIgnored private var watchers: Set<UUID> = []
     @ObservationIgnored private var following: Task<Void, Never>?
+    @ObservationIgnored private var screenTask: Task<Void, Never>?
+    @ObservationIgnored private var extrasTask: Task<Void, Never>?
+    @ObservationIgnored private var lastExtrasCheck = Date.distantPast
 
     /// Follows the conversation while any view shows it.
     func start(for watcher: UUID) {
@@ -121,7 +182,15 @@ final class Conversation: ScreenShowing {
         if DemoMode.isOn { return }
         #endif
         watchers.insert(watcher)
-        guard following == nil else { return }
+        resume()
+    }
+
+    /// Resumes following if any view is still showing this conversation.
+    func resume() {
+        #if DEBUG
+        if DemoMode.isOn { return }
+        #endif
+        guard !watchers.isEmpty, following == nil else { return }
         let updates = reader.updates()
         following = Task { [weak self] in
             for await update in updates {
@@ -129,6 +198,16 @@ final class Conversation: ScreenShowing {
                 await self.apply(update)
             }
         }
+    }
+
+    /// Pauses following and in-flight child reads while the app is suspended, keeping `watchers`.
+    func pause() {
+        following?.cancel()
+        following = nil
+        screenTask?.cancel()
+        screenTask = nil
+        extrasTask?.cancel()
+        extrasTask = nil
     }
 
     /// A view showing the conversation went: following stops with the last one.
@@ -140,8 +219,7 @@ final class Conversation: ScreenShowing {
     /// Stops following it, whoever shows it: the session ended or changed.
     func end() {
         watchers = []
-        following?.cancel()
-        following = nil
+        pause()
     }
 
     /// Updates in order, each applied before the next: a screen read off the main actor is awaited
@@ -149,7 +227,20 @@ final class Conversation: ScreenShowing {
     private func apply(_ update: TranscriptUpdate) async {
         switch update {
         case .changed(let change):
-            if change.kind == .arrival { withAnimation(Motion.quick) { show(change) } } else { show(change) }
+            if change.kind == .arrival, change.thread.blocks.version != blocksVersion {
+                if input.wouldSettle(change.news.arrivals) {
+                    // Swap the pending bubble for its transcript row in one unanimated frame:
+                    // animating the swap keeps the removed pending row in layout beside the new
+                    // row for the duration of the animation, making the message jump from below.
+                    var quiet = Transaction()
+                    quiet.disablesAnimations = true
+                    withTransaction(quiet) { show(change) }
+                } else {
+                    withAnimation(Motion.quick) { show(change) }
+                }
+            } else {
+                show(change)
+            }
         case .screen(let capture):
             show(await screenReader.read(capture))
         case .status(let status):
@@ -159,13 +250,31 @@ final class Conversation: ScreenShowing {
             self.pane = pane
             input.pane = PaneInput(host: host, tmux: TmuxCommand(session, pane: pane), source: source)
         case .polled:
-            Task { await readScreen() }
-            Task { await extras.readDue(conversationID: conversationID) }
+            if screenTask == nil {
+                screenTask = Task { [weak self] in
+                    defer { self?.screenTask = nil }
+                    await self?.readScreen()
+                }
+            }
+            checkExtrasIfDue()
         case .streamed:
             // A quiet stream still beats every few seconds, which is when a message sent a while
             // ago counts as stuck.
             input.updateBlocked()
-            Task { await extras.readDue(conversationID: conversationID) }
+            checkExtrasIfDue()
+        }
+    }
+
+    /// Checks whether extras (usage, account, commands) are due at most every 5s instead of
+    /// spawning a task on every stream chunk.
+    private func checkExtrasIfDue() {
+        guard extrasTask == nil, Date.now.timeIntervalSince(lastExtrasCheck) >= 5 else { return }
+        lastExtrasCheck = .now
+        let id = conversationID
+        extrasTask = Task { [weak self] in
+            defer { self?.extrasTask = nil }
+            await self?.extras.readDue(conversationID: id)
+            self?.settlePicks()
         }
     }
 
@@ -174,24 +283,57 @@ final class Conversation: ScreenShowing {
         set(\.error, status.error)
     }
 
+    /// Your messages a change's thread holds after the last block this conversation showed. The
+    /// update that brought them may have gone to no one: when the app goes inactive or the view
+    /// goes mid-read, following stops, the reader goes on, and the arrival is lost, so its pending
+    /// copy stayed queued for good. Checked on every change, since settling twice does nothing. A
+    /// thread with none of the old blocks was read anew, and gives none, so an old message can't
+    /// settle a new one with the same words.
+    nonisolated static func missedArrivals(in new: [ChatBlock], after old: [ChatBlock], splits: Set<String>) -> [TranscriptArrival] {
+        let known = Set(old.map(\.id)).union(splits)
+        guard let last = new.lastIndex(where: { known.contains($0.id) }) else { return [] }
+        return new[(last + 1)...].compactMap { block in
+            guard case .user(let text, let images) = block.content else { return nil }
+            return .message(id: block.id, text: text, images: images.count)
+        }
+    }
+
     /// Shows a change's news, and its thread unless a later change's is shown: earlier history
     /// comes straight from the reader, ahead of updates still on their way.
     func show(_ change: TranscriptChange) {
-        if change.kind == .newTranscript { input.reset(keepingMessages: false) }
+        if change.kind == .newTranscript {
+            input.reset(keepingMessages: false)
+            mergedUserSplits = [:]
+        }
         // Older history never overrides a model the screen or newer lines show.
         let settings = change.news.settings
         if change.kind != .history || screenModel == nil {
             if let model = settings.model { set(\.screenModel, model) }
             if let effort = settings.effort { set(\.screenEffort, effort) }
             if let permissions = settings.permissions { set(\.permissions, permissions) }
+            settlePicks()
         }
-        input.settle(change.news.arrivals)
+        var addedSplit = false
+        for arrival in change.news.arrivals {
+            if case .message(let id, let text, let images) = arrival, images == 0,
+               let parts = input.splitMerged(text) {
+                mergedUserSplits[id] = parts
+                input.markTookPlace(parts.indices.map { "\(id)-q\($0)" })
+                addedSplit = true
+            }
+        }
+        var arrivals = change.news.arrivals
+        if change.kind == .reread || change.kind == .arrival, change.version > shownVersion {
+            arrivals += Self.missedArrivals(in: change.thread.blocks.all, after: blocks, splits: Set(mergedUserSplits.keys))
+        }
+        input.settle(arrivals)
         guard change.version > shownVersion else { return }
         shownVersion = change.version
         let thread = change.thread
-        if thread.blocks.version != blocksVersion {
+        if thread.blocks.version != blocksVersion || addedSplit {
             items = thread.items
-            blocks = thread.blocks.all
+            blocks = Self.expandingSplits(thread.blocks.all, splits: mergedUserSplits)
+            movedAt = .now
             blocksVersion = thread.blocks.version
             sentImagePaths = thread.sentImagePaths
         }
@@ -201,6 +343,23 @@ final class Conversation: ScreenShowing {
         set(\.finishedTasks, thread.finishedTasks)
         set(\.agentFolder, thread.agentFolder)
         set(\.hasEarlier, change.hasEarlier)
+    }
+
+    /// Replaces any single user block that came from flushed queued messages with individual bubbles.
+    private static func expandingSplits(_ blocks: [ChatBlock], splits: [String: [String]]) -> [ChatBlock] {
+        guard !splits.isEmpty else { return blocks }
+        var out: [ChatBlock] = []
+        out.reserveCapacity(blocks.count + splits.count)
+        for block in blocks {
+            if case .user(_, let images) = block.content, images.isEmpty, let parts = splits[block.id] {
+                for (i, part) in parts.enumerated() {
+                    out.append(ChatBlock(id: "\(block.id)-q\(i)", content: .user(part, []), date: block.date))
+                }
+            } else {
+                out.append(block)
+            }
+        }
+        return out
     }
 
     /// Reads the history just above what's shown and puts it in front, before it returns.
@@ -225,9 +384,15 @@ final class Conversation: ScreenShowing {
     private var screenReader: ScreenReader { ScreenReader(host: host, tmux: TmuxCommand(session, pane: pane), agent: agent) }
 
     var screen: ScreenState {
-        ScreenState(working: working, prompt: prompt, signIn: signIn, suggestion: suggestion, tail: screenTail,
-                    activeAgents: activeAgents, backgroundCount: backgroundCount, footer: footer, mode: mode,
+        ScreenState(working: working, status: status, prompt: prompt, signIn: signIn, notice: notice, waiting: waiting,
+                    suggestion: suggestion, tail: screenTail,
+                    activeAgents: activeAgents, backgroundCount: backgroundCount, footer: footer, queued: screenQueued, mode: mode,
                     model: screenModel, effort: screenEffort)
+    }
+
+    /// The terminal opened another conversation: find the transcript again now.
+    func terminalSwitched() async {
+        await reader.commandSent()
     }
 
     func readScreen() async {
@@ -244,9 +409,17 @@ final class Conversation: ScreenShowing {
     private func show(_ read: ScreenState) {
         let state = read.shown(over: screen)
         let signedIn = signIn != nil && state.signIn == nil
+        let progress = TurnActivity.progress(in: state.working ? state.status : nil)
+        if state.working != working || progress != shownProgress {
+            shownProgress = progress
+            movedAt = .now
+        }
         set(\.working, state.working)
+        set(\.status, state.working ? state.status : nil)
         set(\.prompt, state.prompt)
         set(\.signIn, state.signIn)
+        set(\.notice, !state.working && state.prompt == nil && state.signIn == nil ? state.notice : nil)
+        set(\.waiting, state.prompt == nil ? state.waiting : nil)
         // A sign-in that ended may have changed the account, and with it the plan.
         if signedIn { extras.signInEnded(conversationID: conversationID) }
         set(\.suggestion, state.suggestion)
@@ -254,9 +427,12 @@ final class Conversation: ScreenShowing {
         set(\.activeAgents, state.activeAgents)
         set(\.backgroundCount, state.backgroundCount)
         set(\.footer, state.footer)
+        set(\.screenQueued, state.queued)
+        input.syncQueued(state.queued)
         set(\.mode, state.mode)
         if let model = state.model { set(\.screenModel, model) }
         if let effort = state.effort { set(\.screenEffort, effort) }
+        settlePicks()
         input.updateBlocked()
     }
 
@@ -274,7 +450,13 @@ final class Conversation: ScreenShowing {
 
     func send(_ text: String) async throws { try await input.send(text) }
     func enterCode(_ code: String) async { await input.enterCode(code) }
-    func interrupt() async { await input.interrupt() }
+    /// When the user last interrupted the agent, so stopping manually doesn't trigger a finished haptic.
+    @ObservationIgnored private(set) var lastInterruptedAt: Date?
+
+    func interrupt() async {
+        lastInterruptedAt = .now
+        await input.interrupt()
+    }
     func sendQueuedNow(_ message: PendingMessage? = nil) async { await input.sendQueuedNow(message) }
     func deleteQueued(_ message: PendingMessage? = nil) async { await input.deleteQueued(message) }
     func choose(_ option: AgentPrompt.Option) async { await input.choose(option) }
@@ -283,8 +465,22 @@ final class Conversation: ScreenShowing {
         await input.answer(text, in: option, finishingForm: finishingForm)
     }
     func setMode(_ target: AgentMode) async { await input.setMode(target) }
-    func setModel(_ model: String) async { await input.setModel(model) }
-    func setEffort(_ level: String) async { await input.setEffort(level) }
+    func setModel(_ model: String) async {
+        settlePicks()
+        let title = models.first { $0.name == model }?.title ?? model
+        // One already in use keeps its full name, as "Opus 5.5" rather than "Opus".
+        if source.modelCommand(model) != nil, reportedModel?.lowercased().contains(model) != true {
+            set(\.pickedModel, Picked(value: title, over: reportedModel))
+        }
+        await input.setModel(model)
+    }
+    func setEffort(_ level: String) async {
+        settlePicks()
+        if source.effortCommand(level) != nil, reportedEffort?.lowercased() != level {
+            set(\.pickedEffort, Picked(value: level.capitalized, over: reportedEffort))
+        }
+        await input.setEffort(level)
+    }
     func nextModel() async { await input.nextModel() }
     func press(_ key: String) async { await input.press(key) }
 
@@ -296,6 +492,14 @@ final class Conversation: ScreenShowing {
 }
 
 enum ConversationSheet: String, Identifiable {
-    case settings, background
+    case settings
     var id: String { rawValue }
+}
+
+extension Optional where Wrapped == Conversation.Picked {
+    /// The picked value while the agent still reports what it did when it was picked.
+    func shown(over reported: String?) -> String? {
+        if let pick = self, pick.over == reported { return pick.value }
+        return reported
+    }
 }

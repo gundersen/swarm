@@ -7,9 +7,10 @@ struct ClaudePlugin: AgentPlugin {
     let name = "Claude Code"
     let shortName = "Claude"
     let command = "claude"
+    func command(named name: String) -> String { "claude -n \(shellQuoted(name))" }
+    func resumeCommand(conversation id: String) -> String? { "claude --resume \(shellQuoted(id))" }
     let mark = AgentMark.drawn { ClaudeMark.image(size: $0) }
     var transcripts: (any TranscriptSource)? { ClaudeTranscripts() }
-    func resumeCommand(conversation: String) -> String? { "claude --resume \(shellQuoted(conversation))" }
 
     /// Claude Code sets its process title to its version, e.g. 2.1.332.
     func matches(process: String) -> Bool {
@@ -46,6 +47,9 @@ struct ClaudePlugin: AgentPlugin {
         EOF
           [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || continue
           [ -n "$tm" ] || continue
+          ptm=$(pane_of "$pid")
+          [ -n "$ptm" ] && [ "${ptm##*.}" = "${tm##*.}" ] || continue
+          tm=$ptm
           ppid=$(ppid_of "$pid")
           title=""; last=""; reply=""
           for tf in "$HOME"/.claude/projects/*/"$sid".jsonl; do
@@ -84,14 +88,19 @@ struct ClaudePlugin: AgentPlugin {
         """#
     }
 
-    /// Working while "esc to interrupt" shows. The headline is the first prose line of
+    /// Working while the spinner line counts up or "esc to interrupt" shows; the mode line
+    /// shows the background count in its place. The headline is the first prose line of
     /// the last ⏺ message; tool calls and status notes also start with ⏺ and are skipped.
     func read(screen lines: [String]) -> AgentScreen {
         let cleaned = lines.map { $0.trimmingCharacters(in: .whitespaces) }
         var screen = AgentScreen()
-        screen.working = cleaned.contains { $0.contains("esc to interrupt") }
+        let spinner = ClaudeScreen.spinner(in: cleaned)
+        screen.working = spinner?.counting == true || cleaned.contains { $0.contains("esc to interrupt") }
         screen.prompt = ClaudeScreen.prompt(in: lines)
         screen.signIn = ClaudeScreen.signIn(in: lines)
+        if !screen.working && screen.prompt == nil && screen.signIn == nil {
+            screen.notice = ClaudeScreen.notice(in: content(of: lines))
+        }
         screen.activeAgents = ClaudeScreen.activeAgents(in: cleaned)
         screen.backgroundCount = ClaudeScreen.backgroundCount(in: cleaned)
         screen.footer = ClaudeScreen.footer(in: cleaned, backgroundCount: screen.backgroundCount)
@@ -111,16 +120,7 @@ struct ClaudePlugin: AgentPlugin {
             screen.headline = ScreenText.isProse(first) ? first
                 : cleaned[(start + 1)...].prefix { !$0.hasPrefix("⏺") && !$0.hasPrefix("❯") }.first(where: ScreenText.isProse)
         }
-        let spinners: Set<Character> = ["✻", "✶", "✢", "✳", "✽", "·", "*"]
-        if let s = cleaned.last(where: { line in
-            guard let first = line.first, spinners.contains(first) else { return false }
-            return line.contains("…") || line.contains(" for ") || line.contains("esc to interrupt")
-        }) {
-            screen.status = String(s.dropFirst(1)).trimmingCharacters(in: .whitespaces)
-                .replacingOccurrences(of: "(esc to interrupt)", with: "")
-                .replacingOccurrences(of: " · esc to interrupt", with: "")
-                .trimmingCharacters(in: .whitespaces)
-        }
+        screen.status = spinner?.status
         return screen
     }
 

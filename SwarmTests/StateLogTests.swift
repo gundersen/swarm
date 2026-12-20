@@ -160,4 +160,17 @@ struct StateLogTests {
         let shared = StateLog.parse("@L~|~1~|~10~|~0\n@S~|~" + line, host: "mini")
         #expect(shared.from["mini//child"] == Stamped("mini//origin", at: 500))
     }
+
+    @Test func shareOrderBroadcastsWithMonotonicTimestamps() {
+        let marks = SessionMarks(defaults: Self.defaults())
+        var sent: [String] = []
+        marks.shareAll = { sent.append($0) }
+        marks.order = ["mini//a", "mini//b"]
+        marks.shareOrder()
+        let firstAt = marks.orderAt
+        marks.order = ["mini//b", "mini//a"]
+        marks.shareOrder()
+        #expect(sent.count == 2)
+        #expect(marks.orderAt >= firstAt + 1)
+    }
 }

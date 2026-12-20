@@ -68,6 +68,64 @@ struct HostScanTests {
         #expect(web?.hasConversation == true)
     }
 
+    /// agy after Agent View opened another conversation in its terminal: the scan names the one
+    /// the process started with, from its log, and that one's title.
+    @Test func agyKnowsTheConversationItStartedWith() {
+        func session(open: String, home: String, title: String) -> TmuxSession? {
+            let out = [Self.sessionLine(name: "kernels-inkling", command: "agy"),
+                       Self.paneLine(pane: "%59", session: "kernels-inkling", pid: 900),
+                       ["@A", "antigravity", "901", "900", "idle", open, "kernels-inkling:@59.%59", "", "", "", "", "",
+                        home, title.isEmpty ? "" : Self.b64("\"\(title)\"")].joined(separator: Self.s)]
+                .joined(separator: "\n")
+            return HostScan.parse(out, host: "mini").first
+        }
+        let away = session(open: "ba71d583", home: "07c9427f", title: "Execute Kernels Inkling Briefing")
+        #expect(away?.run?.home == "07c9427f")
+        #expect(away?.run?.homeTitle == "Execute Kernels Inkling Briefing")
+        #expect(away?.run?.awayFromHome == true)
+        #expect(session(open: "07c9427f", home: "07c9427f", title: "")?.run?.awayFromHome == false)
+        // An older scan, or a process whose log has no conversation yet, names none.
+        #expect(session(open: "07c9427f", home: "", title: "")?.run?.awayFromHome == false)
+    }
+
+    /// Switching agy back checks the screen before each key: Escape outside Agent View's list
+    /// would cancel the turn, and Enter on a row that only mentions the title opens another.
+    @Test func agySwitchesBackOnlyFromItsListAndToTheRightRow() throws {
+        let session = TmuxSession(host: "mini", socket: nil, name: "kernels-inkling", windows: 1, attached: false,
+                                  activity: .now, created: .now, command: "agy", path: "/tmp", tail: [])
+        let script = try #require(AntigravityTranscripts().openConversationScript(titled: "Execute Kernels Inkling Briefing",
+                                                                                   in: TmuxCommand(session)))
+        let lines = script.components(separatedBy: "\n")
+        let list = try #require(lines.firstIndex { $0.contains(#"*"◆ Agent View"*"alt+] chat"*) ;; *) exit 3"#) })
+        let escape = try #require(lines.firstIndex { $0.contains("Search:") && $0.contains("Escape") })
+        let row = try #require(lines.firstIndex { $0.contains("grep '^›'") })
+        let enter = try #require(lines.firstIndex { $0.contains("'Enter'") })
+        #expect(list < escape && escape < row && row < enter)
+        #expect(script.contains("r='Execute Kernels Inkl'"))
+        #expect(AntigravityTranscripts().openConversationScript(titled: "  ", in: TmuxCommand(session)) == nil)
+    }
+
+    /// Pi on the desert-ant provider, as Pi's scan prints it with the provider last, is a Desert
+    /// Ant session, even while the pane's process reads as Pi; on another provider it stays Pi.
+    @Test func piOnDesertAntIsADesertAntSession() {
+        func session(provider: String, command: String) -> TmuxSession? {
+            let out = [Self.sessionLine(name: "notes", command: command),
+                       Self.paneLine(pane: "%7", session: "notes", pid: 700),
+                       "@A~|~pi~|~701~|~700~|~~|~01a2~|~notes:@7.%7~|~~|~~|~2026-12-16T21:30:00.000Z~|~~|~\(provider)"]
+                .joined(separator: "\n")
+            return HostScan.parse(out, host: "mb").first
+        }
+        let ant = session(provider: "desert-ant", command: "pi")
+        #expect(ant?.run?.kind == AgentKind("desert-ant"))
+        #expect(ant?.run?.lastReply == nil)
+        #expect(ant?.agent?.name == "Desert Ant")
+        #expect(ant?.agent?.rowLabel == "desert ant")
+        #expect(ant?.agent?.transcripts != nil)
+        #expect(session(provider: "desert-ant", command: "zsh")?.agent?.name == "Desert Ant")
+        #expect(session(provider: "anthropic", command: "pi")?.agent?.name == "Pi")
+        #expect(session(provider: "", command: "pi")?.run?.kind == AgentKind("pi"))
+    }
+
     @Test func joinsAnAgentRunToThePaneWhoseShellIsItsParent() {
         let title = Self.b64(#""Fix the login bug""#)
         let reply = Self.b64(#""**Done.** The tests pass now\nand more"#)
@@ -121,6 +179,11 @@ struct HostScanTests {
         #expect(HostScan.decodeReply(Self.b64(###""## Heading \u00"###)) == "Heading")
         #expect(HostScan.decodeReply(Self.b64(#""- `code` item""#)) == "code item")
         #expect(HostScan.decodeReply(Self.b64(#""\n\n  ""#)) == nil)
+        // Markdown links (including truncated tails) and code fences clean up for sidebar previews.
+        #expect(HostScan.decodeReply(Self.b64(#""Rebuilt View 01 in [index.html](file:///Users/me/app/index.html) ([app.css](file:///Users/me/app/app.css), [data.j""#))
+                == "Rebuilt View 01 in index.html (app.css, data.j")
+        #expect(HostScan.decodeReply(Self.b64(#""Updated [README.md](file:///Users/me/app/RE""#)) == "Updated README.md")
+        #expect(HostScan.decodeReply(Self.b64(#""```swift\nlet x = 1""#)) == "let x = 1")
     }
 
     @Test func screenHashIsStable() {

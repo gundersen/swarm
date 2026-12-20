@@ -14,6 +14,16 @@ struct TranscriptThreadTests {
         #expect(t.blocks.all.count == 1)
     }
 
+    @Test func thinkingFoldsIntoStepsInOrder() {
+        var t = thread()
+        _ = t.append([.thinking("Inspecting files", id: "s1-thinking"), .tool(toolCall("t1"), id: "s1-0")], imagesIn: nil)
+        #expect(t.blocks.all.map(\.id) == ["s1-thinking"])
+        guard case .tools(let calls) = t.blocks.all.first?.content else { Issue.record("not a tools block"); return }
+        #expect(calls.map(\.id) == ["s1-thinking", "t1"])
+        #expect(calls[0].category == .thinking)
+        #expect(calls[0].detail == "Inspecting files")
+    }
+
     /// The first window can start between a call and its result: the call comes in later, with
     /// earlier history, and takes the result kept for it.
     @Test func resultReadBeforeItsCall() {

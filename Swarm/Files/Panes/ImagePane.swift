@@ -15,6 +15,7 @@ struct ImagePane: View {
                         Button("Copy Image", systemImage: "doc.on.doc") {
                             Pasteboard.setImage(data, ext: (doc.name as NSString).pathExtension.lowercased())
                         }
+                        .tint(.primary)
                         #if os(macOS)
                         Button("Open in Preview", systemImage: "arrow.up.forward.app") {
                             ImageFiles.openInPreview(data, name: doc.name)
@@ -32,7 +33,7 @@ struct ImagePane: View {
         }
         .fillsCanvas()
         .siblingKeys(doc)
-        .paneBar(title: doc.name, subtitle: doc.host.name, isRoot: isRoot, onClose: onClose) { actions }
+        .paneBar(title: doc.name, subtitle: doc.host.name, isRoot: isRoot, hasOwnMenu: true, onClose: onClose) { actions }
         .animation(Motion.gentle, value: doc.data != nil || doc.error != nil)
         .task(id: doc.id) { if doc.data == nil { await doc.load() } }
         .reloadsFromHost(doc)

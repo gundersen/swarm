@@ -38,7 +38,11 @@ case ${1:-sim} in
   mac)    dest='platform=macOS'; scheme=SwarmMac ;;
   *)      dest="platform=iOS Simulator,id=$1" ;;
 esac
+# The build number: when HEAD was committed, in UTC, as yymmdd.HHMM. It goes up with every
+# commit, a squashed or rebased one too, since that gets a new time, and dates the one built.
+build=$(TZ=UTC git log -1 --format=%cd --date=format-local:%y%m%d.%H%M)
 xcodebuild -project Swarm.xcodeproj -scheme "${scheme:-Swarm}" -destination "$dest" \
+  CURRENT_PROJECT_VERSION=$build \
   -clonedSourcePackagesDirPath .build/spm -derivedDataPath "$dd" $locked \
   -skipPackagePluginValidation -skipMacroValidation -allowProvisioningUpdates build 2>&1 \
   | grep -E "^/.*error:.*|^xcodebuild: error:|Unable to find a destination|BUILD (SUCCEEDED|FAILED)" | grep -v "SPMCustomBuildCommand" | sort -u

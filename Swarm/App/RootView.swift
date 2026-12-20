@@ -36,16 +36,13 @@ struct RootView: View {
         .confirmationDialog(window.confirmEnd.map { "End \($0.name)?" } ?? "",
                             isPresented: Binding(presenting: Bindable(window).confirmEnd),
                             titleVisibility: .visible) {
-            // Return cancels: with End Session as the default, Command-W then Return ended a session by accident.
-            Button("Cancel", role: .cancel) { window.confirmEnd = nil }
-                .keyboardShortcut(.defaultAction)
             Button("End Session", role: .destructive) {
                 if let s = window.confirmEnd { model.endSession(s) }
                 window.confirmEnd = nil
             }
+            .keyboardShortcut(.defaultAction)
         } message: {
-            Text((window.confirmEnd.flatMap(ClosedSessions.running(in:)).map { "\($0) is running in it and stops. " } ?? "")
-                 + "Shift-Command-T reopens the session.")
+            Text("Everything running in it stops.")
         }
         .sheet(isPresented: Bindable(window).showShortcuts) { ShortcutsView().leadingSheet() }
         #if os(macOS)
@@ -97,10 +94,21 @@ struct RootView: View {
             case .active:
                 window.backInForeground()
                 model.becameActive()
-            case .background: model.resignedActive()
+            case .background:
+                #if os(iOS)
+                // Resign composer focus before backgrounding so iPadOS with a hardware keyboard
+                // doesn't restore a stale keyboard/shortcut-bar frame on foreground.
+                Keyboard.dismissComposer()
+                #endif
+                model.resignedActive()
             default: break
             }
         }
+        #if os(iOS)
+        .onChange(of: window.selectedID) { old, new in
+            if old != nil, old != new { Keyboard.dismissComposer() }
+        }
+        #endif
     }
 
     /// This window's session when its side panel has something to show.
@@ -154,7 +162,7 @@ struct RootView: View {
                 if let id = window.selectedID {
                     WorkspaceView(id: id).id(id)
                         .workspaceTitle(id)
-                        .transition(.opacity)
+                        .transition(.identity)
                 } else {
                     Group {
                         if model.isRestoringSelection {

@@ -59,3 +59,70 @@ struct AppearancePicker: View {
         }
     }
 }
+
+/// Light, dark, or matching the app's appearance, for terminals globally or per session.
+enum TerminalAppearance: String, CaseIterable, Identifiable {
+    case matchApp, light, dark
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .matchApp: "Match App"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    /// Label when shown as a per-session override that falls back to the global terminal setting.
+    var sessionTitle: String {
+        switch self {
+        case .matchApp: "Default"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .matchApp: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+struct TerminalAppearancePicker: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var prefs = model.prefs
+        #if os(iOS)
+        LabeledContent("Terminal") {
+            Picker("Terminal", selection: $prefs.terminalAppearance) {
+                ForEach(TerminalAppearance.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+        }
+        #else
+        Picker("Terminal Appearance", selection: $prefs.terminalAppearance) {
+            ForEach(TerminalAppearance.allCases) { Text($0.title).tag($0) }
+        }
+        #endif
+    }
+}
+
+/// Applies a local color scheme override only when set, leaving the inherited scheme intact otherwise.
+struct OptionalColorScheme: ViewModifier {
+    let scheme: ColorScheme?
+
+    func body(content: Content) -> some View {
+        if let scheme {
+            content.environment(\.colorScheme, scheme)
+        } else {
+            content
+        }
+    }
+}

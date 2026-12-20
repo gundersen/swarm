@@ -69,6 +69,44 @@ struct ConversationBlocksTests {
         }
     }
 
+    @Test func thinkingFoldsIntoToolRunsAndIsSearchable() {
+        let items = [
+            ChatItem(id: "t1", kind: .tool(toolCall("1"))),
+            ChatItem(id: "th", kind: .thinking("Checking `ThreadFooter.swift`")),
+            ChatItem(id: "t2", kind: .tool(toolCall("2"))),
+        ]
+        let blocks = ChatBlock.group(items)
+        #expect(blocks.map(\.id) == ["t1"])
+        guard case .tools(let calls) = blocks[0].content else { Issue.record("not a tools block"); return }
+        #expect(calls.map(\.id) == ["1", "th", "2"])
+        #expect(calls[1].category == .thinking)
+        #expect(calls[1].summary == "Checking ThreadFooter.swift")
+        #expect(calls[1].detail == "Checking `ThreadFooter.swift`")
+        #expect(calls[1].detailIsProse)
+        #expect(!blocks[0].isMessage)
+        #expect(blocks[0].searchText.contains("threadfooter.swift"))
+        #expect(StepsRow.describe(calls) == "Ran 2 commands")
+        #expect(StepsRow.headerSymbol(for: calls) == "list.bullet")
+
+        let onlyThought = [calls[1]]
+        #expect(StepsRow.describe(onlyThought) == "Thought")
+        #expect(StepsRow.headerSymbol(for: onlyThought) == "brain")
+        #expect(StepsRow.describe([calls[1], calls[1]]) == "Thought 2 times")
+
+        let thoughtAndRead = [calls[1], toolCall("r1", name: "Read", category: .read)]
+        #expect(StepsRow.describe(thoughtAndRead) == thoughtAndRead[1].summary)
+        #expect(StepsRow.headerSymbol(for: thoughtAndRead) == "doc.text")
+    }
+
+    @Test func thinkingPreviewStripsMarkdownMarkers() {
+        #expect(SummaryRow.preview(of: "Checking `ThreadFooter.swift` and **status**.\n\nSecond paragraph.")
+                == "Checking ThreadFooter.swift and status.")
+        #expect(SummaryRow.preview(of: "### Next step\nDetails") == "Next step")
+        #expect(SummaryRow.preview(of: "- **Plan** first\n- Edit") == "Plan first")
+        #expect(SummaryRow.preview(of: "\n   \n") == "Thought")
+        #expect(SummaryRow.preview(of: "#123 fix") == "#123 fix")
+    }
+
     @Test func unreadCountsMessagesFromTheFirstNewBlock() {
         let old = Date(timeIntervalSince1970: 100), new = Date(timeIntervalSince1970: 200)
         let blocks = ChatBlock.group([
@@ -84,11 +122,12 @@ struct ConversationBlocksTests {
     }
 
     private func randomItem(id: String, using random: inout SeededRandom) -> ChatItem {
-        switch Int.random(in: 0..<6, using: &random) {
+        switch Int.random(in: 0..<7, using: &random) {
         case 0: ChatItem(id: id, kind: .user("u"))
         case 1: ChatItem(id: id, kind: .assistant("a"))
         case 2: ChatItem(id: id, kind: .event("e"))
-        case 3: ChatItem(id: id, kind: .tool(toolCall(id, name: "AskUserQuestion", category: .question,
+        case 3: ChatItem(id: id, kind: .thinking("t"))
+        case 4: ChatItem(id: id, kind: .tool(toolCall(id, name: "AskUserQuestion", category: .question,
                                                        questions: [.init(header: "H", text: "Q?")])))
         default: ChatItem(id: id, kind: .tool(toolCall(id)))
         }

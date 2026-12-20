@@ -96,11 +96,48 @@ final class Preferences {
     var refreshInterval: Double { didSet { UserDefaults.standard.set(refreshInterval, forKey: DefaultsKey.refreshInterval) } }
     /// Esc, Ctrl, Tab and arrows above the keyboard; off by default, since hardware keyboards have them.
     var showKeyBar: Bool { didSet { UserDefaults.standard.set(showKeyBar, forKey: DefaultsKey.showKeyBar) } }
+    /// Default light/dark appearance for terminals across all sessions.
+    var terminalAppearance: TerminalAppearance {
+        didSet { UserDefaults.standard.set(terminalAppearance.rawValue, forKey: DefaultsKey.terminalAppearance) }
+    }
+    /// Per-session terminal appearance overrides (`light` or `dark`), keyed by session ID.
+    var sessionTerminalAppearances: [String: TerminalAppearance] {
+        didSet {
+            let raw = sessionTerminalAppearances.mapValues(\.rawValue)
+            UserDefaults.standard.set(raw, forKey: DefaultsKey.terminalSessionAppearances)
+        }
+    }
 
     init() {
         UserDefaults.standard.removeObject(forKey: DefaultsKey.legacyFontSize)
         let refresh = UserDefaults.standard.double(forKey: DefaultsKey.refreshInterval)
         refreshInterval = refresh > 0 ? refresh : 6
         showKeyBar = UserDefaults.standard.bool(forKey: DefaultsKey.showKeyBar)
+        terminalAppearance = UserDefaults.standard.string(forKey: DefaultsKey.terminalAppearance)
+            .flatMap(TerminalAppearance.init(rawValue:)) ?? .matchApp
+        let saved = UserDefaults.standard.dictionary(forKey: DefaultsKey.terminalSessionAppearances) as? [String: String] ?? [:]
+        sessionTerminalAppearances = saved.compactMapValues { raw in
+            guard let value = TerminalAppearance(rawValue: raw), value != .matchApp else { return nil }
+            return value
+        }
+    }
+
+    /// The per-session override for `sessionID`, or `.matchApp` when following the global setting.
+    func terminalAppearanceOverride(for sessionID: String) -> TerminalAppearance {
+        sessionTerminalAppearances[sessionID] ?? .matchApp
+    }
+
+    /// Sets or clears a per-session terminal appearance override.
+    func setTerminalAppearance(_ value: TerminalAppearance, for sessionID: String) {
+        if value == .matchApp {
+            sessionTerminalAppearances.removeValue(forKey: sessionID)
+        } else {
+            sessionTerminalAppearances[sessionID] = value
+        }
+    }
+
+    /// The effective terminal appearance for `sessionID`: session override if set, else global default.
+    func effectiveTerminalAppearance(for sessionID: String) -> TerminalAppearance {
+        sessionTerminalAppearances[sessionID] ?? terminalAppearance
     }
 }

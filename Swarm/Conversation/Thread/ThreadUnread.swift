@@ -22,7 +22,8 @@ struct UnreadLine: View {
     private var line: some View { Color.primary.opacity(0.16).frame(height: 1 / scale) }
 }
 
-/// Over the top of the thread while the unread line is out of sight: a button up to it.
+/// Over the top of the thread while the unread line is out of sight: a button to it, pointing
+/// the way it is.
 /// A view of its own, since it reads the read marks and whether the line is on screen.
 struct UnreadJumpOverlay: View {
     @Environment(AppModel.self) private var model
@@ -34,7 +35,8 @@ struct UnreadJumpOverlay: View {
         let unread = Self.unread(in: conversation, model: model)
         ZStack {
             if let unread, !scroll.unreadVisible, !scroll.unreadSeen, !find.shown {
-                UnreadJump(count: unread.count) {
+                UnreadJump(count: unread.count, above: scroll.unreadAbove) {
+                    Haptics.tap()
                     scroll.unreadSeen = true
                     scroll.jump(to: unread.id, in: conversation.blocks, anchor: UnitPoint(x: 0.5, y: 0.15))
                 }
@@ -42,7 +44,7 @@ struct UnreadJumpOverlay: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .animation(Motion.gentle, value: unread == nil || scroll.unreadVisible || scroll.unreadSeen)
+        .animation(Motion.gentle, value: unread == nil || scroll.unreadVisible || scroll.unreadSeen || find.shown)
         .onChange(of: unread?.id) { scroll.unreadSeen = false }
     }
 
@@ -54,14 +56,15 @@ struct UnreadJumpOverlay: View {
     }
 }
 
-/// Scrolls up to the unread line while it's out of sight.
+/// Scrolls to the unread line while it's out of sight: up when it's above, down when it's below.
 private struct UnreadJump: View {
     let count: Int
+    let above: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Label(count == 1 ? "1 New Message" : "\(count) New Messages", systemImage: "arrow.up")
+            Label(count == 1 ? "1 New Message" : "\(count) New Messages", systemImage: above ? "arrow.up" : "arrow.down")
                 .font(ChatStyle.font(.subheadline, weight: .semibold))
                 .foregroundStyle(.primary)
                 .padding(.horizontal, ChatStyle.space(Space.m))

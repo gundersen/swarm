@@ -4,9 +4,10 @@ import SwiftUI
 /// a Mac list draws a gray card behind default ones.
 struct FileBrowser: View {
     let host: Host
-    let sessionID: String
+    let sessionID: String?
     let path: String
     let startPath: String
+    var isRoot: Bool? = nil
     var onOpenFolder: (String) -> Void
     /// Goes to the enclosing folder: back a page when that's where you came from.
     var onUp: (String) -> Void
@@ -91,12 +92,16 @@ struct FileBrowser: View {
                 }
                 #else
                 if !selecting {
-                    if pickable(entry) {
-                        Button("Select", systemImage: "checkmark.circle") { startSelecting(entry) }
-                        DownloadButton(host: host, path: entry.path)
-                        Divider()
+                    Group {
+                        if pickable(entry) {
+                            Button("Select", systemImage: "checkmark.circle") { startSelecting(entry) }
+                            DownloadButton(host: host, path: entry.path)
+                            if entry.isMedia { SaveToPhotosButton(host: host, path: entry.path) }
+                            Divider()
+                        }
+                        entryMenu(entry)
                     }
-                    entryMenu(entry)
+                    .tint(.primary)
                 }
                 #endif
             }
@@ -167,13 +172,13 @@ struct FileBrowser: View {
         .modifier(FilterField(on: $filtering, query: $query))
         #endif
         #if os(iOS)
-        .paneBar(title: selecting ? selectionTitle : title, isRoot: path == startPath, onClose: onClose) { EmptyView() }
+        .paneBar(title: selecting ? selectionTitle : title, isRoot: isRootPage, onClose: onClose) { EmptyView() }
         .safeAreaInset(edge: .top, spacing: 0) { pathBar }
         .toolbar { if selecting { selectionBar } }
         .onChange(of: path) { endSelecting() }
         #else
         // On the Mac the folder takes the panel's part of the window toolbar, as a file does.
-        .paneBar(title: title, subtitle: PathText.homeAbbreviated(path), isRoot: path == startPath, onClose: onClose) {
+        .paneBar(title: title, subtitle: PathText.homeAbbreviated(path), isRoot: isRootPage, onClose: onClose) {
             if let git, !git.branch.isEmpty {
                 GitBranchLabel(status: git)
                     .contentShape(Rectangle())
@@ -350,7 +355,7 @@ struct FileBrowser: View {
     private var pathBar: some View {
         HStack(spacing: Space.m) {
             #if os(macOS)
-            if hasClose, path == startPath {
+            if hasClose, isRootPage {
                 Button(action: onClose) { Image(systemName: "xmark") }
                     .help("Close")
                     .accessibilityLabel("Close")
@@ -391,6 +396,8 @@ struct FileBrowser: View {
             .accessibilityHidden(true)
         }
     }
+
+    private var isRootPage: Bool { isRoot ?? (path == startPath) }
 
     private var title: String {
         let name = (path as NSString).lastPathComponent
@@ -539,8 +546,8 @@ struct FileBrowser: View {
         if selected.remove(entry.path) == nil { selected.insert(entry.path) }
     }
 
-    /// Done at the top; Select All and Share at the bottom. Share downloads the picked
-    /// files and hands them to one share sheet, to save to Files or send on.
+    /// Done at the top; Select All, Save to Photos and Share at the bottom. Share downloads the
+    /// picked files and hands them to one share sheet, to save to Files or send on.
     @ToolbarContentBuilder private var selectionBar: some ToolbarContent {
         ToolbarItem(placement: .confirmationAction) {
             Button("Done") { endSelecting() }
@@ -557,17 +564,25 @@ struct FileBrowser: View {
             if sharing {
                 ProgressView()
             } else {
-                Button("Share", systemImage: "square.and.arrow.up") { shareSelected() }
+                let media = pickedMedia
+                Button("Save to Photos", systemImage: "photo.badge.arrow.down") { send { await FileDownload.saveToPhotos(media, on: host) } }
+                    .disabled(media.isEmpty)
+                Button("Share", systemImage: "square.and.arrow.up") { send { await FileDownload.start(pickedFiles, on: host) } }
                     .disabled(pickedFiles.isEmpty)
             }
         }
     }
 
-    private func shareSelected() {
-        let files = pickedFiles
+    /// The picked photos and videos, which Save to Photos takes; other files it leaves.
+    private var pickedMedia: [String] {
+        withRemoved.filter { selected.contains($0.path) && pickable($0) && $0.isMedia }.map(\.path)
+    }
+
+    /// Downloads for Share or Save to Photos, with a spinner in their place meanwhile.
+    private func send(_ work: @escaping () async -> Void) {
         sharing = true
         Task {
-            await FileDownload.start(files, on: host)
+            await work()
             sharing = false
         }
     }
@@ -579,7 +594,9 @@ struct FileBrowser: View {
                 .keyboardShortcut("r", modifiers: .command)
             Toggle("Hidden Files", systemImage: "eye", isOn: $showHidden)
             Divider()
-            Button("Session Folder", systemImage: "terminal") { onGo(startPath) }
+            if sessionID != nil {
+                Button("Session Folder", systemImage: "terminal") { onGo(startPath) }
+            }
             Button("Home", systemImage: "house") { onGo(homePath) }
             Button("Copy Path", systemImage: "doc.on.doc") { Pasteboard.string = path }
             #if os(macOS)
@@ -647,6 +664,7 @@ struct FileBrowser: View {
         switch e.kind {
         case .markdown: return "doc.richtext.fill"
         case .image: return "photo"
+        case .video: return "film"
         case .pdf: return "doc.richtext"
         case .model, .scad: return "cube"
         case .text: return "doc.text"

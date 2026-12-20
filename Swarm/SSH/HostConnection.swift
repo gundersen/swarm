@@ -155,6 +155,18 @@ actor HostConnection {
         lastFailure = nil
     }
 
+    /// Moves to a new connection when the host refuses channels on `id`, unless that's done
+    /// already. sshd counts a channel the app closed until the command on it ends, so commands
+    /// that hang on the host fill its sessions on this connection for good, while it still
+    /// answers pings; a new connection starts with none.
+    func replace(_ id: ObjectIdentifier) {
+        guard let c = client, ObjectIdentifier(c) == id else { return }
+        Logger.ssh.notice("\(self.name, privacy: .public): host refuses channels, connecting again")
+        forget()
+        setStatus(.idle)
+        Task { try? await c.close() }
+    }
+
     /// Closes the connection without waiting for it.
     func drop() {
         let c = client

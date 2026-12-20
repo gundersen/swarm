@@ -10,27 +10,34 @@ struct ZoomableImage: View {
     private static let range: ClosedRange<CGFloat> = 0.25...8
     /// The zoom when a pinch began, which the pinch scales from.
     @State private var pinchStart: CGFloat?
+    @GestureState private var pinching = false
 
     var body: some View {
         GeometryReader { geo in
             let fit = CGSize(width: max(geo.size.width - inset * 2, 1), height: max(geo.size.height - inset * 2, 1))
-            ScrollView(zoom > 1 ? [.horizontal, .vertical] : []) {
+            ScrollView([.horizontal, .vertical]) {
                 Image(platformImage: image)
                     .resizable()
                     .scaledToFit()
                     .frame(width: fit.width * zoom, height: fit.height * zoom)
                     .padding(inset)
+                    .frame(minWidth: geo.size.width, minHeight: geo.size.height)
             }
+            .scrollDisabled(zoom <= 1)
             .scrollIndicators(zoom > 1 ? .automatic : .hidden)
             .defaultScrollAnchor(.center)
         }
         .gesture(MagnifyGesture()
+            .updating($pinching) { _, active, _ in active = true }
             .onChanged { value in
                 let start = pinchStart ?? zoom
                 pinchStart = start
                 zoom = (start * value.magnification).clamped(to: Self.range)
             }
             .onEnded { _ in pinchStart = nil })
+        .onChange(of: pinching) { wasActive, active in
+            if wasActive && !active { pinchStart = nil }
+        }
         .onTapGesture(count: 2) { withAnimation(Motion.quick) { zoom = zoom > 1 ? 1 : 2.5 } }
         .overlay(alignment: .bottomTrailing) {
             ZoomControls(
@@ -64,6 +71,9 @@ struct ZoomControls: View {
             }
             .padding(.horizontal, Space.xs)
             .glassEffect(.regular.interactive(), in: .capsule)
+            .contentShape(.capsule)
+            // Absorb taps on disabled buttons so double-tapping them doesn't zoom the image behind.
+            .onTapGesture {}
         }
         .background {
             Button("Zoom In") { zoomIn?() }
@@ -75,9 +85,16 @@ struct ZoomControls: View {
     }
 
     private func button(_ title: String, symbol: String, key: KeyEquivalent, action: (() -> Void)?) -> some View {
-        Button { action?() } label: {
+        Button {
+            Haptics.tap()
+            action?()
+        } label: {
             Image(systemName: symbol)
+                #if os(iOS)
+                .font(.system(size: Size.iconFont, weight: .medium))
+                #else
                 .font(.system(size: Size.iconFont))
+                #endif
                 .frame(width: Size.iconButton, height: Size.iconButton)
                 .contentShape(.rect)
         }

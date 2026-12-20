@@ -37,10 +37,13 @@ enum DefaultsKey {
     static let sessionsCollapsedGroups = "sessions.collapsedGroups"
     /// Whether this device follows the session opened on another.
     static let followOpenSession = "pref.followOpenSession"
+    /// Whether sideways swiping navigates between sessions on iPhone and iPad (off by default).
+    static let swipeBetweenSessions = "pref.swipeBetweenSessions"
 
     static let newSessionAgent = "newSession.agent"
     static func newSessionRecentFolders(host: String) -> String { "newSession.recentFolders.\(host)" }
     static let newSessionInstalledAgents = "newSession.installedAgents"
+    static func newSessionModel(host: String, agent: String) -> String { "newSession.model.\(agent).\(host)" }
 
     static let hosts = "hosts"
     static let defaultHost = "hosts.default"
@@ -50,15 +53,20 @@ enum DefaultsKey {
     static func hostKey(host: String) -> String { "hostkey." + host }
 
     static let appearance = "appearance"
+    static let terminalAppearance = "appearance.terminal"
+    static let terminalSessionAppearances = "appearance.terminal.sessions"
     static let refreshInterval = "pref.refresh"
     static let showKeyBar = "pref.keyBar"
     /// Unused; removed on launch.
     static let legacyFontSize = "pref.fontSize"
 
+    /// Return sends in the composer (Shift-Return inserts a new line); off keeps Command-Return to send.
+    static let sendWithReturn = "conversation.sendWithReturn"
+    /// Scroll to the bottom when a new message arrives, even when scrolled up.
+    static let scrollToLatest = "conversation.scrollToLatest"
+
     /// Scan drafts for personal data before they go to an agent.
     static let checkPersonalData = "privacy.checkPersonalData"
-    /// Mac: Return makes a new line and only Command-Return sends.
-    static let commandReturnSends = "composer.commandReturnSends"
 
     static let filesShowHidden = "files.showHidden"
     static func fileWrap(ext: String) -> String { "files.wrap." + ext }

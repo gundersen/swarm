@@ -1,25 +1,29 @@
 import SwiftUI
 import MarkdownUI
 
-struct AssistantText: View {
+struct AssistantText: View, Equatable {
     let text: String
+    let linkified: String
+    let images: [String]
     let conversation: Conversation
     @Environment(\.findWord) private var findWord
 
+    nonisolated static func == (a: AssistantText, b: AssistantText) -> Bool {
+        a.text == b.text && a.linkified == b.linkified && a.images == b.images && a.conversation === b.conversation
+    }
+
     var body: some View {
-        let images = ThreadMedia.assistantPaths(text)
         VStack(alignment: .leading, spacing: ChatStyle.space(Space.m)) {
-            #if os(macOS)
-            SelectableReply(source: FileLinks.linkify(text), size: ChatStyle.bodySize, finding: findWord)
-            #else
-            Markdown(findWord.map { FindMarks.mark(markdown: FileLinks.linkify(text), $0) } ?? FileLinks.linkify(text))
+            Markdown(findWord.map { FindMarks.mark(markdown: linkified, $0) } ?? linkified)
                 .markdownTheme(.chat)
+                .environment(\.markdownSource, text)
                 .markdownTextStyle(\.strikethrough) {
                     if findWord != nil { BackgroundColor(FindMarks.color) } else { StrikethroughStyle(.single) }
                 }
                 .markdownCodeSyntaxHighlighter(.swarm)
+                #if os(macOS)
                 .textSelection(.enabled).selectableTextTint()
-            #endif
+                #endif
             if !images.isEmpty {
                 ImageStrip(paths: images, direction: .received, host: conversation.host,
                            onReply: { conversation.replyWith = ReplyMaterial(kind: .image($0, ext: $1, markUp: $2)) })

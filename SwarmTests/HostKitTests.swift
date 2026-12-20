@@ -23,4 +23,10 @@ struct HostKitTests {
         #expect(line.contains("cmp -s"))
         #expect(line.contains("chmod 600"))
     }
+
+    @Test func skillInstallsForAntigravityAndClaude() {
+        let lines = HostKit.skillInstallLines("---\nname: swarm\n---\n")
+        #expect(lines.contains { $0.contains("$HOME/.agents/skills/swarm/SKILL.md") && !$0.hasPrefix("{ [ -d") })
+        #expect(lines.contains { $0.contains("$HOME/.claude/skills/swarm/SKILL.md") })
+    }
 }

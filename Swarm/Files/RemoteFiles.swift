@@ -62,6 +62,9 @@ enum RemoteFiles {
     /// Copies a file from the host to `url` a piece at a time, so a large file, such as a video,
     /// never sits in memory whole.
     static func download(_ path: String, on host: Host, to url: URL) async throws {
+        #if DEBUG
+        if DemoMode.isOn { return try DemoFiles.download(path, to: url) }
+        #endif
         try await withSFTP(host, timeout: nil) { sftp in
             let path = try await expand(path, sftp)
             let file = try await sftp.openFile(filePath: path, flags: .read)

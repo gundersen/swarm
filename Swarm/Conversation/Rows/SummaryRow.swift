@@ -43,15 +43,22 @@ struct SummaryRow: View {
             .buttonStyle(.plain)
 
             if open {
-                Markdown(text)
+                Markdown(MarkdownDepth.bounded(text))
                     .markdownTheme(.chat)
-            .markdownCodeSyntaxHighlighter(.swarm)
+                    .markdownCodeSyntaxHighlighter(.swarm)
+                    #if os(macOS)
                     .textSelection(.enabled).selectableTextTint()
+                    #endif
                     .foregroundStyle(prominent ? .primary : .secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, ChatStyle.space(Space.xl) + ChatStyle.space(Space.xxs))
                     .transition(.opacity.combined(with: .offset(y: -4)))
             }
         }
+    }
+
+    /// First non-empty line, without Markdown markers, for a collapsed row's label.
+    nonisolated static func preview(of text: String, fallback: String = "Thought") -> String {
+        ToolCall.thoughtPreview(text, fallback: fallback)
     }
 }

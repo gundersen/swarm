@@ -1,6 +1,5 @@
 import SwiftUI
 import Observation
-import os
 
 /// Each session's files panel: its open folders and files, and a note when a link led nowhere.
 @MainActor
@@ -28,7 +27,48 @@ final class FilePanels {
     func go(to folder: String, for id: String) {
         withAnimation(Motion.gentle) {
             docStacks[id] = nil
-            folderStacks[id] = folder == browserRoots[id] ? nil : [folder]
+            if browserRoots[id] == nil {
+                browserRoots[id] = folder
+                folderStacks[id] = nil
+            } else {
+                folderStacks[id] = folder == browserRoots[id] ? nil : [folder]
+            }
+        }
+    }
+
+    /// The enclosing folder of a file path on the host.
+    nonisolated static func parentFolder(of path: String) -> String {
+        let clean = (path as NSString).standardizingPath
+        let dir = (clean as NSString).deletingLastPathComponent
+        return dir.isEmpty ? "/" : dir
+    }
+
+    /// True when popping the current file already lands on `path`'s enclosing folder.
+    func backLeadsToParent(of path: String, for id: String) -> Bool {
+        guard let docs = docStacks[id], docs.count == 1,
+              let start = browserRoots[id] else { return false }
+        let currentFolder = folderStacks[id]?.last ?? start
+        return currentFolder == Self.parentFolder(of: path)
+    }
+
+    /// Navigates `id`'s files panel to the enclosing folder of `path`, keeping the browsing
+    /// trail intact when that folder is already at the top of the folder stack.
+    func openParentFolder(of path: String, for id: String) {
+        let parent = Self.parentFolder(of: path)
+        withAnimation(Motion.gentle) {
+            docStacks[id] = nil
+            guard let start = browserRoots[id] else {
+                browserRoots[id] = parent
+                folderStacks[id] = nil
+                return
+            }
+            if start == parent {
+                folderStacks[id] = nil
+            } else if folderStacks[id]?.last == parent {
+                // Keep existing folderStacks so Back still walks up the browsing trail.
+            } else {
+                folderStacks[id] = [parent]
+            }
         }
     }
 
@@ -40,7 +80,9 @@ final class FilePanels {
 
     func open(file path: String, for terminalID: String, host: Host) {
         if let doc = topDocuments[terminalID], doc.path == path, doc.host == host { return }
-        docStacks[terminalID, default: []].append(RemoteDocument.shared(host: host, path: path))
+        withAnimation(Motion.gentle) {
+            docStacks[terminalID, default: []].append(RemoteDocument.shared(host: host, path: path))
+        }
     }
 
     /// Opens a file as if browsed to: its folder in the browser and the file over it, so the
@@ -53,9 +95,9 @@ final class FilePanels {
         }
     }
 
-    /// Follows a relative link in a markdown file to another file on the same host. `link` is a
-    /// decoded path with no fragment, so a `#` in it is part of a file name.
-    func follow(link clean: String, from doc: RemoteDocument, for terminalID: String) {
+    /// Follows a relative link in a markdown file to another file on the same host.
+    func follow(link: String, from doc: RemoteDocument, for terminalID: String) {
+        let clean = link.components(separatedBy: "#").first ?? link
         guard !clean.isEmpty else { return }
         let dir = (doc.path as NSString).deletingLastPathComponent
         let target = clean.hasPrefix("/") ? clean : (dir as NSString).appendingPathComponent(clean)
@@ -69,8 +111,6 @@ final class FilePanels {
         let fallback = path.hasPrefix("/") || path.hasPrefix("~")
             ? path : ((folders.first ?? session.path) as NSString).appendingPathComponent(path)
         let found = await RemoteFiles.resolve(path, from: folders, on: host)
-        let outcome = found.map { $0.isDirectory ? "a folder" : "a file" } ?? "not found"
-        Logger.files.notice("open in \(session.id, privacy: .public): \(outcome, privacy: .public)")
         if let found, found.isDirectory {
             browseFiles(for: session.id, from: found.path)
         } else if let found, reveal {
@@ -127,9 +167,11 @@ final class FilePanels {
     }
 
     func closeFilesPanel(for terminalID: String) {
-        docStacks[terminalID] = nil
-        browserRoots[terminalID] = nil
-        folderStacks[terminalID] = nil
+        withAnimation(Motion.gentle) {
+            docStacks[terminalID] = nil
+            browserRoots[terminalID] = nil
+            folderStacks[terminalID] = nil
+        }
     }
 
     /// Drops everything kept for a session that's gone.

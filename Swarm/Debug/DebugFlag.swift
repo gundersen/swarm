@@ -22,6 +22,8 @@ enum DebugFlag: String, CaseIterable {
     case settings = "SWARM_SETTINGS"
     /// Plays out sending this message in the demo conversation, as a live session would.
     case demoSend = "SWARM_DEMO_SEND"
+    /// With demo send: queues this message while the reply's step runs.
+    case demoQueue = "SWARM_DEMO_QUEUE"
     /// With demo: messages arrive in the open session after a few seconds, none of them sent from here.
     case demoArrive = "SWARM_DEMO_ARRIVE"
     /// Opens the open session's info sheet.
@@ -45,6 +47,8 @@ enum DebugFlag: String, CaseIterable {
     case fileEdit = "SWARM_FILE_EDIT"
     /// Made-up sessions and a conversation for screenshots, with no SSH (see DemoMode).
     case demo = "SWARM_DEMO"
+    /// With demo: a local video file that the demo's walkthrough.mp4 plays.
+    case demoVideo = "SWARM_DEMO_VIDEO"
     /// With demo: Claude's suggested next message, shown in the empty composer.
     case demoSuggestion = "SWARM_DEMO_SUGGESTION"
     /// With demo: the chat ends with answered questions and a question card open.

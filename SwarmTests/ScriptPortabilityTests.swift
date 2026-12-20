@@ -17,7 +17,10 @@ struct ScriptPortabilityTests {
             ("commands", HostCommands.stream.script),
             ("statelog append", StateLog.append(["x"]).shellLine),
             ("statelog rewrite", StateLog.rewrite(["x"], replacing: 3).shellLine),
+            ("restore", SessionRestore.script([SessionRestore.Saved(socket: "work", name: "web", path: "/src/web",
+                                                                     resume: "claude --resume 'c1'")], boot: "1")),
         ]
+        if let ant = HostKit.antScript { all.append(("swarm-ant", ant)) }
         for agent in Agents.all {
             if let scan = agent.scanScript { all.append(("\(agent.kind) scan", scan)) }
             if let source = agent.transcripts {
@@ -91,9 +94,10 @@ struct ScriptPortabilityTests {
         }
     }
 
-    /// Writes to the tmux server that runs every agent on the machine: never from a script.
+    /// Writes to the tmux server that runs every agent on the machine: never from a script. The
+    /// restore is the one that does, as New Session does: it types into sessions it just started.
     @Test func scriptsLeaveTheTmuxServerAlone() {
-        let all = Self.shellScripts + [("follow", TranscriptStream.command(following: "/x", from: 0,
+        let all = Self.shellScripts.filter { $0.name != "restore" } + [("follow", TranscriptStream.command(following: "/x", from: 0,
                                                                          screenCommand: ScreenReader.captureCommand(TmuxCommand(Self.session))).script)]
         for (name, text) in all {
             for word in ["set-hook", "refresh-client", "kill-server", "kill-session", "send-keys", "set-option", "rename-session"] {

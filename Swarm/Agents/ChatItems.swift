@@ -7,6 +7,8 @@ struct ChatItem: Identifiable, Equatable, Sendable {
         case user(String, images: [Data] = [])
         case assistant(String)
         case tool(ToolCall)
+        /// Reasoning the agent wrote down before acting, folded away.
+        case thinking(String)
         /// A quiet line, not a bubble: background task updates, slash commands.
         case event(String)
         /// The summary a compacted session continues from, folded away.
@@ -42,6 +44,10 @@ struct ToolCall: Equatable, Sendable {
     var images: [Data] = []
     /// The questions of a question tool, with the answers once its result arrives.
     var questions: [Question] = []
+    /// When the agent recorded the call, and its result: how long the step took. For a
+    /// thought, when the thinking began and when it was written down.
+    var startedAt: Date?
+    var finishedAt: Date?
 
     struct Change: Equatable, Sendable {
         var old: String
@@ -56,7 +62,7 @@ struct ToolCall: Equatable, Sendable {
 
     /// The kind of step, for describing a run of them in words. A `question` waits for
     /// an answer, and a message sent meanwhile arrives as its result.
-    enum Category: Int, CaseIterable, Sendable { case command, read, edit, search, web, agent, plan, other, question }
+    enum Category: Int, CaseIterable, Sendable { case command, read, edit, search, web, agent, plan, thinking, other, question }
 
     /// A tool whose name says it waits for the user's answer.
     static func asksYou(_ tool: String) -> Bool {
@@ -73,8 +79,30 @@ struct ToolCall: Equatable, Sendable {
         case .web: "globe"
         case .agent: "sparkles"
         case .plan: "checklist"
+        case .thinking: "brain"
         case .other, .question: "wrench.and.screwdriver"
         }
+    }
+
+    /// First non-empty line, without Markdown markers, for a collapsed thought row's label.
+    static func thoughtPreview(_ text: String, fallback: String = "Thought") -> String {
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            while let first = line.first, "#>-*".contains(first) {
+                let rest = line.dropFirst()
+                if first == "#", rest.first == "#" || rest.first == " " {
+                    line = rest.trimmingCharacters(in: .whitespaces)
+                } else if first != "#", rest.first == " " {
+                    line = rest.trimmingCharacters(in: .whitespaces)
+                } else {
+                    break
+                }
+            }
+            for mark in ["**", "__", "`"] { line = line.replacingOccurrences(of: mark, with: "") }
+            line = line.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if !line.isEmpty { return line }
+        }
+        return fallback
     }
 }
 
@@ -150,6 +178,8 @@ struct PendingMessage: Identifiable, Equatable {
     /// shows as queued: the agent starts on it before the transcript has it, and the label came
     /// and went under the message in that second.
     var queued = false
+    /// Read off the agent's terminal queue (e.g. after relaunch or from another device) rather than sent from this session.
+    var fromScreen = false
 }
 
 /// Material taken from an agent's message into a reply: a quote, or an image to
@@ -197,21 +227,40 @@ struct BackgroundTask: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// The task `existing` with news of it merged in, or a new one. A finished task never goes
-    /// back to running, since history read later holds its start.
-    static func merging(_ update: Update, into existing: BackgroundTask?, id: String) -> BackgroundTask {
+    /// The task `existing` with news of it merged in, or a new one. Older history read later
+    /// (`history == true` or an earlier timestamp) never moves a finished task back to running,
+    /// while a live forward update (such as resuming a subagent via `send_message`) can.
+    static func merging(_ update: Update, into existing: BackgroundTask?, id: String, history: Bool = false) -> BackgroundTask {
         var task = existing ?? BackgroundTask(id: id, kind: .other, title: "Background task", status: .running)
         if let kind = update.kind, kind != .other || task.kind == .other { task.kind = kind }
         if let title = update.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { task.title = title }
         if let file = update.outputFile { task.outputFile = file }
-        if let status = update.status, !(status == .running && !task.isRunning && existing != nil) {
+        let staleStart = update.status == .running && !task.isRunning && existing != nil
+            && (history || (update.at != nil && task.finishedAt != nil && update.at! < task.finishedAt!))
+        if let status = update.status, !staleStart {
             task.status = status
-            if status != .running { task.finishedAt = task.finishedAt ?? update.at }
+            if status == .running {
+                task.finishedAt = nil
+            } else {
+                task.finishedAt = task.finishedAt ?? update.at
+            }
         }
         if update.status == .running || existing == nil {
             if let at = update.at, task.startedAt.map({ at < $0 }) ?? true { task.startedAt = at }
         }
         return task
+    }
+
+    /// Running tasks missing from a full list of the agent's tasks made at `at`. Claude Code
+    /// lists them after each compaction, and a task ends there without a notification when it
+    /// finished in the part the compaction dropped. A task started after the list isn't in it.
+    static func unlisted(in tasks: [String: BackgroundTask], listed: Set<String>, at: Date?) -> [String] {
+        guard !listed.isEmpty else { return [] }
+        return tasks.values.filter { task in
+            guard task.isRunning, !listed.contains(task.id) else { return false }
+            guard let at, let start = task.startedAt else { return true }
+            return start <= at
+        }.map(\.id).sorted()
     }
 
     /// Running tasks, oldest first. One started over a day ago is taken as gone: its end
@@ -221,11 +270,54 @@ struct BackgroundTask: Identifiable, Equatable, Sendable {
             .sorted { ($0.startedAt ?? .distantPast) < ($1.startedAt ?? .distantPast) }
     }
 
-    /// The latest finished tasks, newest first.
-    static func finished(in tasks: [String: BackgroundTask], limit: Int = 5) -> [BackgroundTask] {
-        Array(tasks.values.filter { !$0.isRunning }
+    /// How long finished tasks stay in the status bar after all work goes quiet.
+    static let finishedExpiry: TimeInterval = 20 * 60
+    /// A quiet gap at least this long before a new task starts a fresh batch, clearing earlier done rows.
+    static let batchGap: TimeInterval = 15 * 60
+
+    /// Whether a finished batch has expired with nothing still running.
+    static func isFinishedExpired(_ finished: [BackgroundTask], hasRunning: Bool, now: Date,
+                                  expiry: TimeInterval = finishedExpiry) -> Bool {
+        guard !hasRunning, let latestEnd = finished.first.flatMap({ $0.finishedAt ?? $0.startedAt }) else { return false }
+        return now.timeIntervalSince(latestEnd) > expiry
+    }
+
+    /// Finished tasks from the latest batch, newest first. Tasks from an earlier batch before a quiet
+    /// gap (`batchGap`) are dropped once a new batch begins, and the whole list clears `expiry` after
+    /// the last task finishes while nothing is running.
+    static func finished(in tasks: [String: BackgroundTask], now: Date = .now,
+                         expiry: TimeInterval = finishedExpiry, batchGap: TimeInterval = batchGap,
+                         limit: Int = 20) -> [BackgroundTask] {
+        let active = tasks.values.filter { !$0.isRunning || ($0.startedAt.map { now.timeIntervalSince($0) < 86_400 } ?? true) }
+        guard !active.isEmpty else { return [] }
+
+        let dated = active
+            .filter { ($0.startedAt ?? $0.finishedAt) != nil }
+            .sorted { ($0.startedAt ?? $0.finishedAt ?? .distantPast) < ($1.startedAt ?? $1.finishedAt ?? .distantPast) }
+        var batchStart: Date?
+        var highWater: Date = .distantPast
+        var hasOpenBefore = false
+        for task in dated {
+            let start = task.startedAt ?? task.finishedAt ?? .distantPast
+            if batchStart == nil || (!hasOpenBefore && start.timeIntervalSince(highWater) >= batchGap) {
+                batchStart = start
+            }
+            if task.isRunning {
+                hasOpenBefore = true
+            } else if let end = task.finishedAt ?? task.startedAt, end > highWater {
+                highWater = end
+            }
+        }
+
+        let inLatestBatch = active.filter { task in
+            guard let batchStart, let t = task.startedAt ?? task.finishedAt else { return true }
+            return t >= batchStart
+        }
+        let stillRunning = inLatestBatch.contains(where: \.isRunning)
+        let done = inLatestBatch.filter { !$0.isRunning }
             .sorted { ($0.finishedAt ?? $0.startedAt ?? .distantPast) > ($1.finishedAt ?? $1.startedAt ?? .distantPast) }
-            .prefix(limit))
+        guard !done.isEmpty, !isFinishedExpired(done, hasRunning: stillRunning, now: now, expiry: expiry) else { return [] }
+        return Array(done.prefix(limit))
     }
 
     /// A partial report: only the fields it knows are set.

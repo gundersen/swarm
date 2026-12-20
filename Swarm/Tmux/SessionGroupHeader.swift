@@ -50,6 +50,7 @@ struct GroupHeaderCard: View {
 /// A group's header: folds its sessions away and back, with how many there are and,
 /// while folded, the most pressing state among them.
 struct SessionGroupHeader: View {
+    @Environment(\.sidebarVisible) private var sidebarVisible
     let name: String
     let members: [TmuxSession]
     let collapsed: Bool
@@ -66,7 +67,7 @@ struct SessionGroupHeader: View {
                 .foregroundStyle(.secondary)
             Spacer(minLength: Space.s)
             if collapsed, let state = pressing {
-                StatusIndicator(state: state)
+                StatusIndicator(state: state, running: sidebarVisible)
             }
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
@@ -104,22 +105,21 @@ struct GroupCardSlice: View {
     var highlighted = false
 
     var body: some View {
-        GeometryReader { g in
-            let reach: CGFloat = 60
-            let (y, height): (CGFloat, CGFloat) = switch piece {
-            case .whole: (0, g.size.height)
-            case .top: (0, g.size.height + reach)
-            case .bottom: (-reach, g.size.height + reach)
-            case .middle: (-reach, g.size.height + reach * 2)
-            }
-            let shape = RoundedRectangle.rounded(Radius.m + 2)
-            ZStack {
-                shape.fill(Theme.sidebarGroup)
-                shape.strokeBorder(highlighted ? Theme.accent : Theme.sidebarGroupEdge, lineWidth: highlighted ? 2 : 0.75)
-            }
-            .frame(height: height)
-            .offset(y: y)
+        let r = Radius.m + 2
+        let top = piece == .top || piece == .whole ? r : 0
+        let bottom = piece == .bottom || piece == .whole ? r : 0
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: top, bottomLeadingRadius: bottom,
+            bottomTrailingRadius: bottom, topTrailingRadius: top,
+            style: .continuous)
+        let bleed: CGFloat = 2
+        ZStack {
+            shape.fill(Theme.sidebarGroup)
+            shape.strokeBorder(highlighted ? Theme.accent : Theme.sidebarGroupEdge, lineWidth: highlighted ? 2 : 0.75)
         }
+        // Extend the side edges slightly under adjacent slices so horizontal seams disappear without GeometryReader.
+        .padding(.top, piece == .middle || piece == .bottom ? -bleed : 0)
+        .padding(.bottom, piece == .top || piece == .middle ? -bleed : 0)
         .clipped()
         .padding(.horizontal, Space.xs)
         .padding(.top, piece == .top || piece == .whole ? Space.xs : 0)

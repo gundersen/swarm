@@ -1,5 +1,6 @@
 import SwiftUI
 import MarkdownUI
+import UniformTypeIdentifiers
 
 /// Your pinned messages, newest first; each opens to read, edit as Markdown, share, or return to its conversation.
 struct PinnedView: View {
@@ -74,7 +75,9 @@ struct PinsPanel: View {
                 row(pin)
                     .contextMenu {
                         Button("Copy", systemImage: "doc.on.doc") { Pasteboard.string = pin.body }
+                            .tint(.primary)
                         Button("Unpin", systemImage: "pin.slash", role: .destructive) { model.pins.unpin(pin) }
+                            .tint(Theme.destructive)
                     }
                     .listRowBackground(Color.clear)
             }
@@ -148,6 +151,8 @@ private struct PinDetail: View {
     var inPanel = false
     var onOpenSource: () -> Void
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.railSession) private var railSession
     @State private var editing = false
     @State private var text = ""
 
@@ -170,10 +175,19 @@ private struct PinDetail: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: Space.l) {
                             source(pin)
-                            Markdown(pin.body)
+                            Markdown(MarkdownDepth.bounded(pin.body))
                                 .markdownTheme(.chat)
+                                .environment(\.markdownSource, pin.body)
                                 .markdownCodeSyntaxHighlighter(.swarm)
                                 .textSelection(.enabled).selectableTextTint()
+                                .menu {
+                                    MessageCopy.items(
+                                        pin.body,
+                                        copyAsImage: { copyAsImage(pin.body) },
+                                        shareAsImage: { shareAsImage(pin) },
+                                        shareAsMarkdown: { shareAsMarkdown(pin) }
+                                    )
+                                }
                         }
                         .frame(maxWidth: 720, alignment: .leading)
                         .frame(maxWidth: .infinity)
@@ -208,15 +222,61 @@ private struct PinDetail: View {
                         onOpenSource()
                     }
                 }
-                Button("Copy", systemImage: "doc.on.doc") { Pasteboard.string = pin.body }
+                Button("Copy", systemImage: "doc.on.doc") { Pasteboard.setMarkdownRichText(pin.body) }
+                Button("Copy as Markdown", systemImage: "text.document") { Pasteboard.string = pin.body }
+                Button("Copy as Image", systemImage: "photo") { copyAsImage(pin.body) }
+                Button("Share Image…", systemImage: "square.and.arrow.up") { shareAsImage(pin) }
                 Divider()
                 Button("Unpin", systemImage: "pin.slash", role: .destructive) { model.pins.unpin(pin) }
+                    .tint(Theme.destructive)
+                #if os(iOS)
+                if let railSession {
+                    RailSessionOverflowSection(id: railSession)
+                }
+                #endif
             } label: {
                 Image(systemName: "ellipsis")
             }
             .menuIndicator(.hidden)
             .accessibilityLabel("More")
         }
+    }
+
+    private func copyAsImage(_ markdown: String) {
+        if let png = MarkdownExport.png(
+            markdown: markdown,
+            textSize: ChatStyle.bodySize,
+            headings: 0.55,
+            background: Theme.canvas,
+            colorScheme: colorScheme
+        ) {
+            Pasteboard.setImage(png, ext: "png")
+            Haptics.success()
+        }
+    }
+
+    private func pinStem(_ pin: Pin) -> String {
+        let base = pin.url.deletingPathExtension().lastPathComponent
+            .replacingOccurrences(of: #"[^A-Za-z0-9._-]+"#, with: "-", options: .regularExpression)
+        return base.isEmpty ? "pin" : base
+    }
+
+    private func shareAsImage(_ pin: Pin) {
+        if let png = MarkdownExport.png(
+            markdown: pin.body,
+            textSize: ChatStyle.bodySize,
+            headings: 0.55,
+            background: Theme.canvas,
+            colorScheme: colorScheme
+        ) {
+            Haptics.tap()
+            ThreadExport.export(png, suggestedName: "\(pinStem(pin)).png", contentType: .png)
+        }
+    }
+
+    private func shareAsMarkdown(_ pin: Pin) {
+        Haptics.tap()
+        ThreadExport.export(Data(pin.body.utf8), suggestedName: "\(pinStem(pin)).md", contentType: .plainText)
     }
 
     private func source(_ pin: Pin) -> some View {
@@ -251,7 +311,7 @@ private struct PinChrome<Actions: View>: ViewModifier {
         if inPanel {
             // The message shows its own source and date under the bar, so the bar only says where you are.
             content.paneBar(title: editing ? "Edit" : "Pinned", subtitle: editing ? "" : pin?.source.session ?? "",
-                            isRoot: false, onClose: {}) {
+                            isRoot: false, hasOwnMenu: !editing && pin != nil, onClose: {}) {
                 if editing {
                     ConfirmButton("Done", action: done)
                 } else {

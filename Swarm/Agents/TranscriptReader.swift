@@ -11,8 +11,12 @@ actor TranscriptReader {
         static let pollInterval: Duration = .milliseconds(1500)
         /// How long polling stands in after the stream kept failing.
         static let streamRetry: TimeInterval = 60
-        /// How often the transcript is found again, since `/clear` starts a new file.
-        static let relocateInterval: TimeInterval = 8
+        /// How often the transcript is found again after a slash command (such as `/clear`).
+        static let relocateAfterCommand: TimeInterval = 1.5
+        /// Delay before the first locate check right after a conversation-resetting command.
+        static let postResetCheckDelay: Duration = .milliseconds(700)
+        /// Fallback re-check interval while streaming when no command was sent.
+        static let relocateInterval: TimeInterval = 60
         /// How long after a command a newer transcript beside the current one counts as this
         /// session's new conversation.
         static let newConversationWindow: TimeInterval = 30
@@ -52,6 +56,11 @@ actor TranscriptReader {
     private var generation = 0
     private var lastLocate = Date.distantPast
     private var commandSentAt: Date?
+    /// True after `/clear` or `/new`, so an empty locate result clears the current thread.
+    private var expectingNewConversation = false
+    /// Active streaming task, cancelled when a command switches or clears the transcript.
+    private var activeStreamTask: Task<Void, Never>?
+    private var postCommandLocateTask: Task<Void, Never>?
     /// Streams that ended or failed before bringing anything, in a row.
     private var streamFailures = 0
     private var lastStreamFailure = Date.distantPast
@@ -76,9 +85,19 @@ actor TranscriptReader {
 
     /// A command was sent: it may start a new transcript (`/clear`, `/new`), so look for one now
     /// and for a short while after.
-    func commandSent() {
+    func commandSent(_ command: String = "") {
         lastLocate = .distantPast
         commandSentAt = .now
+        let resets = source.startsNewConversation(command)
+        if resets { expectingNewConversation = true }
+        postCommandLocateTask?.cancel()
+        if resets {
+            postCommandLocateTask = Task { [weak self] in
+                try? await Task.sleep(for: Timing.postResetCheckDelay)
+                guard !Task.isCancelled else { return }
+                try? await self?.locate()
+            }
+        }
     }
 
     /// Reads the history just above the thread with its own parser and puts it in front. Returns
@@ -127,10 +146,15 @@ actor TranscriptReader {
             // Once the transcript is found and read, one stream brings what's new; polling takes
             // over while the stream is down.
             if mayStream, let path, offset > 0 {
-                await stream(path)
+                let task = Task { await self.stream(path) }
+                activeStreamTask = task
+                await task.value
+                if activeStreamTask == task { activeStreamTask = nil }
                 if Task.isCancelled { return }
             }
             await poll()
+            // Start streaming right away after the initial read finds the file instead of sleeping 1.5s.
+            if mayStream, path != nil, offset > 0 { continue }
             try? await Task.sleep(for: Timing.pollInterval)
         }
     }
@@ -198,8 +222,10 @@ actor TranscriptReader {
                         break
                     }
                 }
-                // `/clear` starts a new file, which the stream doesn't follow.
-                if Date.now.timeIntervalSince(lastLocate) > Timing.relocateInterval {
+                // `/clear` starts a new file, which the stream doesn't follow. Re-check quickly
+                // right after a command was sent, and only as a slow fallback otherwise.
+                let interval = commandSentAt != nil ? Timing.relocateAfterCommand : Timing.relocateInterval
+                if Date.now.timeIntervalSince(lastLocate) > interval {
                     try? await locate()
                     guard self.path == path else { break }
                 }
@@ -221,7 +247,10 @@ actor TranscriptReader {
     /// it may run again.
     private func locate() async throws {
         defer {
-            if let sent = commandSentAt, Date.now.timeIntervalSince(sent) > Timing.newConversationWindow { commandSentAt = nil }
+            if let sent = commandSentAt, Date.now.timeIntervalSince(sent) > Timing.newConversationWindow {
+                commandSentAt = nil
+                expectingNewConversation = false
+            }
         }
         var script = source.locateScript(session: session)
         if let sent = commandSentAt, let path, let newer = source.newerScript(than: path, since: sent) {
@@ -230,12 +259,29 @@ actor TranscriptReader {
         let command = RemoteCommand(.script(script), retry: .idempotent, parse: TranscriptLocation.init(locateOutput:))
         let location = try await ConnectionPool.shared.run(command, on: host)
         lastLocate = .now
-        guard let location else { return }
-        let found = location.path
+        guard let location else {
+            if expectingNewConversation, path != nil {
+                Logger.conversation.notice("\(self.session.id, privacy: .public): conversation cleared, waiting for new transcript")
+                clearTranscript(conversationID: nil, pane: pane)
+                expectingNewConversation = false
+            }
+            return
+        }
+        guard let found = location.path else {
+            // The live agent explicitly reported a fresh/cleared conversation with no file yet.
+            if path != nil {
+                Logger.conversation.notice("\(self.session.id, privacy: .public): live agent cleared transcript")
+                clearTranscript(conversationID: location.conversationID, pane: location.pane ?? pane)
+            }
+            expectingNewConversation = false
+            return
+        }
         let isNew = found != path
         if isNew, let path {
             Logger.conversation.notice("\(self.session.id, privacy: .public): transcript \(path, privacy: .public) became \(found, privacy: .public), id \(location.conversationID ?? "", privacy: .public)")
             startOver(newTranscript: true)
+            activeStreamTask?.cancel()
+            expectingNewConversation = false
         }
         if isNew || location.conversationID != conversationID || location.pane != pane {
             conversationID = location.conversationID
@@ -245,6 +291,17 @@ actor TranscriptReader {
         guard isNew else { return }
         path = found
         Task { await readAllTasks(in: found) }
+    }
+
+    /// Empties the current conversation when the live agent resets (such as `/clear` or `/new`)
+    /// before a new transcript file exists on disk, stopping any stream on the old file.
+    private func clearTranscript(conversationID newID: String?, pane newPane: String?) {
+        path = nil
+        conversationID = newID
+        pane = newPane
+        startOver(newTranscript: true)
+        activeStreamTask?.cancel()
+        output?.yield(.located(conversationID: newID, pane: newPane))
     }
 
     /// Tasks from the whole transcript, for ones started before the part read.
@@ -303,9 +360,20 @@ actor TranscriptReader {
         send(news, as: .reread)
     }
 
-    /// New lines at the end, parsed with the live parser.
+    /// New lines at the end, parsed with the live parser. Skips emitting when nothing visible changed.
     private func read(_ data: Data, from path: String) {
+        let beforeBlocks = thread.blocks.version
+        let beforeTitle = thread.title
+        let beforeTodos = thread.todos
+        let beforeRunning = thread.runningTasks
+        let beforeFinished = thread.finishedTasks
+        let beforeFolder = thread.agentFolder
         let news = thread.append(TranscriptRecorder.events(of: data, with: parser), imagesIn: path)
+        let settingsChanged = news.settings.model != nil || news.settings.effort != nil || news.settings.permissions != nil
+        guard thread.blocks.version != beforeBlocks || !news.arrivals.isEmpty || settingsChanged
+                || thread.title != beforeTitle || thread.todos != beforeTodos
+                || thread.runningTasks != beforeRunning || thread.finishedTasks != beforeFinished
+                || thread.agentFolder != beforeFolder else { return }
         send(news, as: .arrival)
     }
 
@@ -329,22 +397,39 @@ actor TranscriptReader {
 }
 
 /// Where a source's locate script found the transcript. The script prints the conversation id,
-/// the pane, the transcript, and a newer transcript a command just started, if any.
+/// the pane, the transcript (or `@empty` when the live agent is on a fresh cleared conversation),
+/// and a newer transcript a command just started, if any.
 struct TranscriptLocation: Equatable, Sendable {
+    static let emptySentinel = "@empty"
+
     let conversationID: String?
     let pane: String?
-    /// The newer transcript when there is one, else the one found.
-    let path: String
+    /// The newer transcript when there is one, else the one found, or `nil` for `@empty`.
+    let path: String?
 
-    /// Nil when the script found no transcript, which is a new conversation.
+    /// Nil when the script found no live transcript info.
     init?(locateOutput out: String) {
         let lines = out.split(separator: "\n", omittingEmptySubsequences: false).map {
             $0.trimmingCharacters(in: .whitespaces)
         }
-        guard lines.count >= 3, lines[2].hasPrefix("/") else { return nil }
+        if lines.first == Self.emptySentinel {
+            conversationID = nil
+            pane = nil
+            path = nil
+            return
+        }
+        guard lines.count >= 3 else { return nil }
         conversationID = lines[0].isEmpty ? nil : lines[0]
         pane = lines[1].isEmpty ? nil : lines[1]
-        path = lines.count >= 4 && lines[3].hasPrefix("/") ? lines[3] : lines[2]
+        if lines.count >= 4, lines[3].hasPrefix("/") {
+            path = lines[3]
+        } else if lines[2].hasPrefix("/") {
+            path = lines[2]
+        } else if lines[2] == Self.emptySentinel {
+            path = nil
+        } else {
+            return nil
+        }
     }
 }
 

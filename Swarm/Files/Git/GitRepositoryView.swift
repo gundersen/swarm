@@ -133,9 +133,12 @@ struct GitRepositoryView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("Open Folder", systemImage: "folder") { dismiss(); onOpenFolder(w.path) }
-            Button("New Session Here", systemImage: "plus") { newSession(in: w.path) }
-            Button("Copy Path", systemImage: "doc.on.doc") { Pasteboard.string = w.path }
+            Group {
+                Button("Open Folder", systemImage: "folder") { dismiss(); onOpenFolder(w.path) }
+                Button("New Session Here", systemImage: "plus") { newSession(in: w.path) }
+                Button("Copy Path", systemImage: "doc.on.doc") { Pasteboard.string = w.path }
+            }
+            .tint(.primary)
         }
     }
 

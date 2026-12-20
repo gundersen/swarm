@@ -11,20 +11,41 @@ extension EnvironmentValues {
 
     /// Shows another file in place of the open one.
     @Entry var replacePanelFile: (@MainActor (String) -> Void)? = nil
+
+    /// Navigates from an open file to its enclosing folder.
+    @Entry var openParentFolder: ParentFolderAction? = nil
+
+    /// Set false while editing text so ⌘↑ keeps moving the cursor to the top of the document.
+    @Entry var parentFolderShortcutEnabled = true
+}
+
+/// Navigates from an open file to its enclosing folder.
+struct ParentFolderAction {
+    let path: String
+    /// True when the pane's Back button already returns to this folder.
+    var isBack = false
+    let open: @MainActor () -> Void
+
+    var folderName: String {
+        let name = (path as NSString).lastPathComponent
+        return name.isEmpty ? "/" : name
+    }
 }
 
 extension View {
     /// A file pane's bar: title, subtitle, actions, and Close at the first page.
-    func paneBar<Actions: View>(title: String, subtitle: String = "", isRoot: Bool, onClose: @escaping () -> Void,
+    func paneBar<Actions: View>(title: String, subtitle: String = "", isRoot: Bool, hasOwnMenu: Bool = false,
+                                onClose: @escaping () -> Void,
                                 @ViewBuilder actions: () -> Actions) -> some View {
-        modifier(PaneBar(title: title, subtitle: subtitle, isRoot: isRoot, onClose: onClose, accessory: EmptyView(), actions: actions()))
+        modifier(PaneBar(title: title, subtitle: subtitle, isRoot: isRoot, hasOwnMenu: hasOwnMenu, onClose: onClose, accessory: EmptyView(), actions: actions()))
     }
 
     /// With an accessory in a glass of its own before the actions, such as the git branch.
-    func paneBar<Accessory: View, Actions: View>(title: String, subtitle: String = "", isRoot: Bool, onClose: @escaping () -> Void,
+    func paneBar<Accessory: View, Actions: View>(title: String, subtitle: String = "", isRoot: Bool, hasOwnMenu: Bool = false,
+                                                 onClose: @escaping () -> Void,
                                                  @ViewBuilder accessory: () -> Accessory,
                                                  @ViewBuilder actions: () -> Actions) -> some View {
-        modifier(PaneBar(title: title, subtitle: subtitle, isRoot: isRoot, onClose: onClose, accessory: accessory(), actions: actions()))
+        modifier(PaneBar(title: title, subtitle: subtitle, isRoot: isRoot, hasOwnMenu: hasOwnMenu, onClose: onClose, accessory: accessory(), actions: actions()))
     }
 }
 
@@ -34,9 +55,13 @@ struct PaneBar<Accessory: View, Actions: View>: ViewModifier {
     @Environment(\.panelShowsClose) private var hasClose
     @Environment(\.railSession) private var railSession
     @Environment(\.panelBack) private var panelBack
+    @Environment(\.fileWindowOpenSessions) private var fileWindowOpenSessions
+    @Environment(\.openParentFolder) private var openParentFolder
+    @Environment(\.parentFolderShortcutEnabled) private var parentFolderShortcutEnabled
     let title: String
     let subtitle: String
     let isRoot: Bool
+    var hasOwnMenu = false
     let onClose: () -> Void
     let accessory: Accessory
     let actions: Actions
@@ -66,16 +91,23 @@ struct PaneBar<Accessory: View, Actions: View>: ViewModifier {
                         .sharedBackgroundVisibility(.hidden)
                     ToolbarSpacer(.fixed)
                 }
-                if Actions.self != EmptyView.self {
-                    ToolbarItemGroup(placement: .automatic) { actions }
+                if Actions.self != EmptyView.self || (openParentFolder != nil && openParentFolder?.isBack == false) {
+                    ToolbarItemGroup(placement: .automatic) {
+                        if let parent = openParentFolder, !parent.isBack {
+                            ParentFolderButton(parent: parent)
+                        }
+                        actions
+                    }
                 }
             }
+            .background { parentShortcut }
         #else
         content
             .navigationTitle(title)
             .navigationSubtitle(subtitle)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .modifier(ParentTitleMenu(parent: openParentFolder))
             #endif
             .toolbar {
                 if isRoot, hasClose, panelBack == nil {
@@ -85,24 +117,91 @@ struct PaneBar<Accessory: View, Actions: View>: ViewModifier {
                             .help("Close")
                             .accessibilityLabel("Close")
                     }
+                } else if isRoot, let openSessions = fileWindowOpenSessions, panelBack == nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: openSessions) { Image(systemName: "sidebar.leading") }
+                            .help("Sessions")
+                            .accessibilityLabel("Sessions")
+                    }
                 }
                 if Accessory.self != EmptyView.self {
                     ToolbarItem(placement: .primaryAction) { accessory }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     if let back = panelBack { PanelBackButton(back: back) }
+                    if let parent = openParentFolder, !parent.isBack {
+                        ParentFolderButton(parent: parent)
+                    }
                     actions
                 }
                 #if os(iOS)
                 if let railSession {
                     ToolbarSpacer(.fixed, placement: .primaryAction)
-                    RailSessionToolbar(id: railSession)
+                    RailSessionToolbar(id: railSession, includeMenu: !hasOwnMenu)
                 }
                 #endif
             }
+            .background { parentShortcut }
         #endif
     }
+
+    /// ⌘↑ opens the file's enclosing folder, matching FileBrowser's shortcut.
+    @ViewBuilder private var parentShortcut: some View {
+        if let parent = openParentFolder, parentFolderShortcutEnabled {
+            Button("Parent Folder") {
+                Haptics.tap()
+                parent.open()
+            }
+            .keyboardShortcut(.upArrow, modifiers: .command)
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
 }
+
+/// One-tap button to jump to the open file's enclosing folder when Back doesn't already go there.
+struct ParentFolderButton: View {
+    let parent: ParentFolderAction
+
+    var body: some View {
+        Button {
+            Haptics.tap()
+            parent.open()
+        } label: {
+            Image(systemName: "arrow.turn.left.up")
+        }
+        .help("Open \(parent.folderName)")
+        .accessibilityLabel("Parent Folder, \(parent.folderName)")
+    }
+}
+
+#if os(iOS)
+/// Attaches a native title menu on iOS only when a file has a parent folder to open,
+/// so folder browsers keep a plain title without an empty chevron.
+private struct ParentTitleMenu: ViewModifier {
+    let parent: ParentFolderAction?
+
+    func body(content: Content) -> some View {
+        if let parent {
+            content.toolbarTitleMenu {
+                Section(PathText.homeAbbreviated(parent.path)) {
+                    Button("Open \(parent.folderName)", systemImage: "folder") {
+                        Haptics.tap()
+                        parent.open()
+                    }
+                    Button("Copy Folder Path", systemImage: "doc.on.doc") {
+                        Haptics.selection()
+                        Pasteboard.string = parent.path
+                    }
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+#endif
 
 /// The panel's Back button.
 struct PanelBackButton: View {

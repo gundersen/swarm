@@ -51,7 +51,14 @@ struct Pin: Identifiable, Equatable {
 @MainActor
 @Observable
 final class PinStore {
-    private(set) var pins: [Pin] = []
+    private(set) var pins: [Pin] = [] {
+        didSet {
+            let next = Set(pins.compactMap(\.source.message))
+            if next != pinnedMessages { pinnedMessages = next }
+        }
+    }
+    /// O(1) lookup of pinned message ids for `ThreadList`.
+    private(set) var pinnedMessages: Set<String> = []
     private(set) var folder: URL?
     /// Whether the folder is iCloud Drive's, shared with the other devices.
     private(set) var shared = false
@@ -92,17 +99,51 @@ final class PinStore {
         }.value
     }
 
-    /// Reads the folder again, picking up pins edited or added elsewhere.
+    /// Reads the folder again, picking up pins edited or added elsewhere. Off the main thread:
+    /// reading a pin iCloud hasn't downloaded yet waits for the download, which can take a
+    /// while or never end, so those wait for a later reload once they are here.
     func reload() {
         guard let folder else { return }
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        if shared { files.forEach { try? FileManager.default.startDownloadingUbiquitousItem(at: $0) } }
-        pins = files.filter { $0.pathExtension == "md" }
-            .compactMap { url in (try? String(contentsOf: url, encoding: .utf8)).map { Self.parse($0, at: url) } }
-            .sorted { $0.pinned > $1.pinned }
+        let shared = shared
+        reloads += 1
+        let round = reloads
+        Task {
+            let read = await Task.detached { Self.read(folder, shared: shared) }.value
+            guard round == reloads else { return }
+            pins = read.pins
+            // Pins still downloading: look again once iCloud has had a moment.
+            if read.waiting, !retrying {
+                retrying = true
+                try? await Task.sleep(for: .seconds(5))
+                retrying = false
+                if round == reloads { reload() }
+            }
+        }
     }
 
-    func isPinned(message: String) -> Bool { pins.contains { $0.source.message == message } }
+    private var reloads = 0
+    private var retrying = false
+
+    /// The pins on this device, newest first, and whether any wait to come down from iCloud.
+    private nonisolated static func read(_ folder: URL, shared: Bool) -> (pins: [Pin], waiting: Bool) {
+        let keys: [URLResourceKey] = [.ubiquitousItemDownloadingStatusKey]
+        let files = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? [])
+            .filter { $0.pathExtension == "md" }
+        var waiting = false
+        let here = files.filter { url in
+            guard shared else { return true }
+            let status = try? url.resourceValues(forKeys: Set(keys)).ubiquitousItemDownloadingStatus
+            guard let status, status != .current else { return true }
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            waiting = true
+            return false
+        }
+        let pins = here.compactMap { url in (try? String(contentsOf: url, encoding: .utf8)).map { parse($0, at: url) } }
+            .sorted { $0.pinned > $1.pinned }
+        return (pins, waiting)
+    }
+
+    func isPinned(message: String) -> Bool { pinnedMessages.contains(message) }
 
     func pin(_ text: String, source: Pin.Source) {
         guard let folder else { return }
@@ -131,7 +172,6 @@ final class PinStore {
         try? Self.render(pin).write(to: pin.url, atomically: true, encoding: .utf8)
     }
 
-    private static let stamp = ISO8601DateFormatter()
 
     static func render(_ pin: Pin) -> String {
         var lines = ["---",
@@ -140,11 +180,11 @@ final class PinStore {
                      "folder: \(pin.source.folder)"]
         if let c = pin.source.conversation { lines.append("conversation: \(c)") }
         if let m = pin.source.message { lines.append("message: \(m)") }
-        lines += ["pinned: \(stamp.string(from: pin.pinned))", "---", ""]
+        lines += ["pinned: \(pin.pinned.formatted(.iso8601))", "---", ""]
         return lines.joined(separator: "\n") + pin.body + (pin.body.hasSuffix("\n") ? "" : "\n")
     }
 
-    static func parse(_ text: String, at url: URL) -> Pin {
+    nonisolated static func parse(_ text: String, at url: URL) -> Pin {
         var fields: [String: String] = [:]
         var body = text
         if text.hasPrefix("---\n"), let end = text.range(of: "\n---\n", range: text.index(text.startIndex, offsetBy: 4)..<text.endIndex) {
@@ -160,7 +200,7 @@ final class PinStore {
                    source: .init(session: fields["session"] ?? "", host: fields["host"] ?? "",
                                  folder: fields["folder"] ?? "", conversation: fields["conversation"],
                                  message: fields["message"]),
-                   pinned: fields["pinned"].flatMap(stamp.date(from:)) ?? modified ?? .distantPast,
+                   pinned: fields["pinned"].flatMap { try? Date($0, strategy: .iso8601) } ?? modified ?? .distantPast,
                    body: body)
     }
 

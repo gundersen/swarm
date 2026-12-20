@@ -9,8 +9,14 @@ final class ThreadScroll {
     var position = ScrollPosition(edge: .bottom)
     /// How many blocks are laid out, counted from the recent end.
     var shownBlocks = ThreadScroll.blockPage
+    /// While you're scrolled up, the first block laid out. Counted from the end alone, an
+    /// arrival was drawn once before `shownBlocks` grew to take it in: the top block dropped
+    /// out for that frame, and the whole thread jumped.
+    private(set) var top: String?
     /// Whether the view is at the bottom, so new messages are followed.
     var atBottom = true
+    /// True while the user is actively dragging or tracking the scroll view.
+    var isInteracting = false
     /// How far the thread is pulled down past its top, to load what's above.
     var pulled: CGFloat = 0
     private(set) var loadingMore = false
@@ -25,15 +31,38 @@ final class ThreadScroll {
     /// Whether the unread line is on screen, and whether it has been, which retires its jump button.
     var unreadVisible = false
     var unreadSeen = false
+    /// Whether the unread line is above what's on screen, rather than below it. Above when it
+    /// isn't laid out, since only older blocks are left out.
+    var unreadAbove = true
 
     /// Blocks laid out at a time: the stack isn't lazy, so a session switch lays out all of them.
     static let blockPage = 40
     /// How far to pull down past the top to load earlier messages.
     static let pullDistance: CGFloat = 70
 
+    /// The blocks laid out: from the kept top block while scrolled up, else the recent end.
+    func shown(_ blocks: [ChatBlock]) -> ArraySlice<ChatBlock> {
+        if let top, let i = blocks.firstIndex(where: { $0.id == top }) { return blocks[i...] }
+        return blocks.suffix(shownBlocks)
+    }
+
+    /// Keeps the first block laid out in place as blocks arrive, once you scroll up; nil
+    /// follows the recent end again.
+    func keepTop(_ blocks: [ChatBlock]?) {
+        let id = blocks.flatMap { suffixTop($0) }
+        if top != id { top = id }
+    }
+
+    private func suffixTop(_ blocks: [ChatBlock]) -> String? { blocks.suffix(shownBlocks).first?.id }
+
     /// Whether there's more above: blocks not laid out yet, or more of the transcript file.
     func hasEarlier(_ conversation: Conversation) -> Bool {
-        conversation.blocks.count > shownBlocks || conversation.hasEarlier
+        shown(conversation.blocks).count < conversation.blocks.count || conversation.hasEarlier
+    }
+
+    /// Whether an incoming update at the end of the thread should scroll to the bottom.
+    nonisolated static func shouldScrollToLatest(enabled: Bool, atBottom: Bool, interacting: Bool, loadingEarlier: Bool) -> Bool {
+        enabled && !atBottom && !interacting && !loadingEarlier
     }
 
     func scrollToBottom() {
@@ -44,6 +73,7 @@ final class ThreadScroll {
     func jump(to id: String, in blocks: [ChatBlock], anchor: UnitPoint = .center) {
         if let i = blocks.firstIndex(where: { $0.id == id }), blocks.count - i > shownBlocks {
             shownBlocks = blocks.count - i + Self.blockPage / 4
+            if top != nil { keepTop(blocks) }
         }
         Task { @MainActor in
             withAnimation(Motion.gentle) { position.scrollTo(id: id, anchor: anchor) }
@@ -56,7 +86,7 @@ final class ThreadScroll {
         guard hasEarlier(conversation), !loadingMore else { return }
         loadingMore = true
         defer { loadingMore = false }
-        let first = conversation.blocks.suffix(shownBlocks).first?.id
+        let first = shown(conversation.blocks).first?.id
         if conversation.blocks.count > shownBlocks {
             shownBlocks += Self.blockPage
         } else {
@@ -65,6 +95,7 @@ final class ThreadScroll {
             await conversation.loadEarlier()
             shownBlocks += conversation.blocks.count - before
         }
+        if top != nil { keepTop(conversation.blocks) }
         if let first {
             var t = Transaction(); t.disablesAnimations = true
             withTransaction(t) { position.scrollTo(id: first, anchor: .top) }

@@ -22,8 +22,8 @@ struct ComposerTextView: UIViewRepresentable {
     var onListKey: ((ComposerListKey) -> Bool)? = nil
     /// The draft is one of the agent's commands, so Return sends it.
     var returnSends = false
-    /// Used on the Mac only, where a session opening asks for the keyboard.
-    var focusYields = false
+    /// Plain Return sends (Shift-Return inserts a new line on a hardware keyboard).
+    var sendWithReturn = false
     /// Ranges to mark, such as personal data, and their color.
     var marks: [NSRange] = []
     var markColor: UIColor = .systemYellow
@@ -57,6 +57,8 @@ struct ComposerTextView: UIViewRepresentable {
         view.completion = completion
         view.onListKey = onListKey
         view.returnSends = returnSends
+        view.sendWithReturn = sendWithReturn
+        view.returnKeyType = sendWithReturn ? .send : .default
         view.text = text
         view.updatePlaceholder()
         context.coordinator.restyle(view)
@@ -73,6 +75,12 @@ struct ComposerTextView: UIViewRepresentable {
         view.completion = completion
         view.onListKey = onListKey
         view.returnSends = returnSends
+        view.sendWithReturn = sendWithReturn
+        let desiredReturnKey: UIReturnKeyType = sendWithReturn ? .send : .default
+        if view.returnKeyType != desiredReturnKey {
+            view.returnKeyType = desiredReturnKey
+            if view.isFirstResponder { view.reloadInputViews() }
+        }
         // The text size changed: restyle what's typed, and the placeholder.
         let resized = view.font != font
         if resized {
@@ -142,8 +150,14 @@ struct ComposerTextView: UIViewRepresentable {
 
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             if text == " ", let view = view as? ComposerUITextView, view.acceptSuggestion() { return false }
-            // The keyboard's Return on a slash command sends it.
-            if text == "\n", parent.returnSends || parent.completion != nil, parent.onListKey?(.pick) == true { return false }
+            if text == "\n" {
+                // The keyboard's Return on a slash command sends or completes it.
+                if (parent.returnSends || parent.completion != nil), parent.onListKey?(.pick) == true { return false }
+                if ComposerDraft.shouldSubmitOnReturn(sendWithReturn: parent.sendWithReturn, hasModifier: false, hasMarkedText: view.markedTextRange != nil) {
+                    parent.onSubmit()
+                    return false
+                }
+            }
             return true
         }
 

@@ -10,6 +10,7 @@ struct ExpandedEditor<Attach: View, Attachments: View>: View {
     @ViewBuilder let attach: () -> Attach
     @ViewBuilder let attachments: () -> Attachments
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(DefaultsKey.sendWithReturn) private var sendWithReturn = false
     @State private var focused = true
 
     var body: some View {
@@ -19,7 +20,8 @@ struct ExpandedEditor<Attach: View, Attachments: View>: View {
                 ComposerTextView(text: $draft, focused: $focused, placeholder: placeholder,
                                  font: .systemFont(ofSize: ChatStyle.draftSize),
                                  fillsHeight: true, onPasteImage: onPasteImage,
-                                 onSubmit: { if canSend { onSend(); dismiss() } })
+                                 onSubmit: { if canSend { onSend(); dismiss() } },
+                                 sendWithReturn: sendWithReturn)
                     .padding(.horizontal, Space.gutter)
                     .padding(.top, Space.m)
             }

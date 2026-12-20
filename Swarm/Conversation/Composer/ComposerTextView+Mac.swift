@@ -2,10 +2,8 @@ import SwiftUI
 import AppKit
 
 /// The composer's text field on the Mac: an NSTextView with the same interface as the iOS one.
-/// Grows to `maxLines`, then scrolls; Return sends and Shift-Return makes a new line, or as the setting says.
-/// In the expanded editor Return always makes a new line and Command-Return sends.
+/// Grows to `maxLines`, then scrolls; Return makes a new line and Command-Return sends.
 struct ComposerTextView: NSViewRepresentable {
-    @Environment(\.imageDropHandler) private var imageDropHandler
     @Binding var text: String
     @Binding var focused: Bool
     var placeholder: String
@@ -23,8 +21,10 @@ struct ComposerTextView: NSViewRepresentable {
     var onListKey: ((ComposerListKey) -> Bool)? = nil
     /// Read by the iOS field; the Mac's asks `onListKey` on every Return.
     var returnSends = false
-    /// Gives the keyboard up to another editable field that has it, rather than taking it.
-    var focusYields = false
+    /// Plain Return sends (Shift-Return inserts a new line).
+    var sendWithReturn = false
+    /// Automatically focus the field when entering or refocusing a key window.
+    var autoFocus = false
     /// Ranges to mark, such as personal data, and their color.
     var marks: [NSRange] = []
     var markColor: NSColor = .systemYellow
@@ -85,12 +85,12 @@ struct ComposerTextView: NSViewRepresentable {
         view.isAutomaticTextReplacementEnabled = false
         view.placeholder = placeholder
         view.onPasteImage = onPasteImage
-        view.onImageDrop = imageDropHandler
         view.onSubmit = onSubmit
         view.suggestion = suggestion
         view.completion = completion
         view.onListKey = onListKey
-        view.returnMakesNewLine = fillsHeight
+        view.sendWithReturn = sendWithReturn
+        view.autoFocus = autoFocus
         view.string = text
         context.coordinator.restyle(view)
         scroll.documentView = view
@@ -101,12 +101,13 @@ struct ComposerTextView: NSViewRepresentable {
         guard let view = scroll.documentView as? ComposerNSTextView else { return }
         context.coordinator.parent = self
         view.onPasteImage = onPasteImage
-        view.onImageDrop = imageDropHandler
         if view.placeholder != placeholder { view.placeholder = placeholder }
         view.onSubmit = onSubmit
         view.suggestion = suggestion
         view.completion = completion
         view.onListKey = onListKey
+        view.sendWithReturn = sendWithReturn
+        view.autoFocus = autoFocus
         // The text size changed: restyle what's typed, and the placeholder it draws in the view's font.
         let resized = view.font != font
         if resized { view.font = font }
@@ -119,18 +120,7 @@ struct ComposerTextView: NSViewRepresentable {
         }
         let isFirst = view.window?.firstResponder === view
         if focused, !isFirst, view.window != nil {
-            let yields = focusYields
-            DispatchQueue.main.async {
-                guard let window = view.window, window.firstResponder !== view else { return }
-                // When the session opened, another field may have had the keyboard, such as Find, a
-                // file's editor or another pane's composer: leave it there, and drop the request so a
-                // later update doesn't retry it.
-                if yields, let other = window.firstResponder as? NSTextView, other.isEditable {
-                    focused = false
-                    return
-                }
-                window.makeFirstResponder(view)
-            }
+            DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
         } else if !focused, isFirst {
             DispatchQueue.main.async { view.window?.makeFirstResponder(nil) }
         }

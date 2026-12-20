@@ -14,27 +14,29 @@ final class ComposerNSTextView: NSTextView {
     }
 
     var onPasteImage: ((PastedImage) -> Void)?
-    var onImageDrop: ((NSPasteboard) -> Bool)?
     var onSubmit: (() -> Void)?
     var suggestion: String?
     var completion: String?
     var onListKey: ((ComposerListKey) -> Bool)?
-    /// The expanded editor, written in at length: Return makes a new line there.
-    var returnMakesNewLine = false
+    /// Plain Return sends; Shift-Return inserts a new line.
+    var sendWithReturn = false
+    /// Focus the reply field when this window becomes key or the view enters a key window.
+    var autoFocus = false {
+        didSet {
+            if autoFocus && !oldValue { scheduleAutoFocus() }
+        }
+    }
+    nonisolated(unsafe) private var keyWindowObserver: NSObjectProtocol?
 
     override var allowsVibrancy: Bool { false }
 
     /// Up, Down and Return go to a list shown over the field before they move the cursor or break the line.
     override func moveUp(_ sender: Any?) { if onListKey?(.up) != true { super.moveUp(sender) } }
     override func moveDown(_ sender: Any?) { if onListKey?(.down) != true { super.moveDown(sender) } }
-    /// Return sends unless the setting keeps sending on Command-Return; Shift-Return always makes a new line.
     override func insertNewline(_ sender: Any?) {
-        // Return while an input method is composing confirms what it composed; Shift-Return makes a
-        // new line. Neither sends or picks a command.
-        if hasMarkedText() { unmarkText(); return }
-        if NSApp.currentEvent?.modifierFlags.contains(.shift) == true { super.insertNewline(sender); return }
         if onListKey?(.pick) == true { return }
-        if !returnMakesNewLine, !UserDefaults.standard.bool(forKey: DefaultsKey.commandReturnSends) {
+        let mods = NSApp.currentEvent?.modifierFlags.intersection([.shift, .option, .control, .command]) ?? []
+        if ComposerDraft.shouldSubmitOnReturn(sendWithReturn: sendWithReturn, hasModifier: !mods.isEmpty, hasMarkedText: hasMarkedText()) {
             onSubmit?()
             return
         }
@@ -62,7 +64,7 @@ final class ComposerNSTextView: NSTextView {
         super.insertTab(sender)
     }
 
-    /// Command-Return sends in either setting.
+    /// Command-Return sends; plain Return is a new line.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            KeyCode.returnKeys.contains(event.keyCode), window?.firstResponder === self {
@@ -94,7 +96,37 @@ final class ComposerNSTextView: NSTextView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { stopWatchingDocumentKeys() }
+        if let keyWindowObserver {
+            NotificationCenter.default.removeObserver(keyWindowObserver)
+            self.keyWindowObserver = nil
+        }
+        guard let window else {
+            stopWatchingDocumentKeys()
+            return
+        }
+        keyWindowObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleAutoFocus() }
+        }
+        scheduleAutoFocus()
+    }
+
+    deinit {
+        if let keyWindowObserver { NotificationCenter.default.removeObserver(keyWindowObserver) }
+    }
+
+    private func scheduleAutoFocus() {
+        guard autoFocus else { return }
+        DispatchQueue.main.async { [weak self] in self?.focusIfAppropriate() }
+    }
+
+    /// Focuses the composer when returning to the window or opening a conversation, without
+    /// stealing focus from another active text input (find bar, command panel, file editor, sheet).
+    private func focusIfAppropriate() {
+        guard autoFocus, let window, window.isKeyWindow, window.attachedSheet == nil,
+              !isHiddenOrHasHiddenAncestor else { return }
+        if window.firstResponder is NSTextView || window.firstResponder is NSTextField { return }
+        window.makeFirstResponder(self)
     }
 
     // MARK: - ⌘↑ and ⌘↓
@@ -168,11 +200,11 @@ final class ComposerNSTextView: NSTextView {
 
     /// Files, folders and images, besides the text NSTextView takes.
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
-        super.acceptableDragTypes + [.fileURL] + Self.imageTypes + MacImageDrop.promiseTypes
+        super.acceptableDragTypes + [.fileURL] + Self.imageTypes
     }
 
     private static func takesDrop(_ pb: NSPasteboard) -> Bool {
-        pb.availableType(from: [.fileURL] + imageTypes + MacImageDrop.promiseTypes) != nil
+        pb.availableType(from: [.fileURL] + imageTypes) != nil
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
@@ -189,15 +221,6 @@ final class ComposerNSTextView: NSTextView {
     /// folder goes in as its path where it was dropped.
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let pb = sender.draggingPasteboard
-        if MacImageDrop.hasPromises(pb), let onImageDrop {
-            let accepted = onImageDrop(pb)
-            let (_, paths) = ComposerDrop.read(pb)
-            if !paths.isEmpty {
-                let at = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
-                insertPaths(paths, at: at)
-            }
-            return accepted || !paths.isEmpty
-        }
         guard Self.takesDrop(pb) else { return super.performDragOperation(sender) }
         let (images, paths) = ComposerDrop.read(pb)
         guard !images.isEmpty || !paths.isEmpty else { return false }

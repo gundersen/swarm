@@ -114,18 +114,118 @@ enum Platform {
     }
 }
 
-/// Haptic feedback on iOS; no-ops on the Mac.
+/// Subtle, calibrated haptic feedback: reusable Taptic Engine generators on iOS/iPadOS,
+/// and gentle Force Touch trackpad detents on macOS for milestones and snaps.
+@MainActor
 enum Haptics {
-    @MainActor static func selection() {
+    #if os(iOS)
+    private static let selectionGen = UISelectionFeedbackGenerator()
+    private static let lightGen = UIImpactFeedbackGenerator(style: .light)
+    private static let softGen = UIImpactFeedbackGenerator(style: .soft)
+    private static let mediumGen = UIImpactFeedbackGenerator(style: .medium)
+    private static let rigidGen = UIImpactFeedbackGenerator(style: .rigid)
+    private static let notifyGen = UINotificationFeedbackGenerator()
+    #endif
+
+    /// Ultra-light tap for secondary UI buttons and toolbar actions (iOS only).
+    static func tap() {
         #if os(iOS)
-        UISelectionFeedbackGenerator().selectionChanged()
+        lightGen.impactOccurred(intensity: 0.45)
         #endif
     }
 
-    @MainActor static func error() {
+    /// Whisper-soft mechanical snap for expanding trays, drawers, and toggles.
+    static func soft() {
         #if os(iOS)
-        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        softGen.impactOccurred(intensity: 0.65)
+        #else
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
         #endif
+    }
+
+    /// Crisp detent tick for picking a tab, session, option, or copying.
+    static func selection() {
+        #if os(iOS)
+        selectionGen.selectionChanged()
+        #else
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+        #endif
+    }
+
+    /// Affirmative light impact for sending a message, approving a prompt, or starting a session.
+    static func confirm() {
+        #if os(iOS)
+        lightGen.impactOccurred(intensity: 0.8)
+        #else
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+        #endif
+    }
+
+    /// Grounded halt when interrupting a running agent.
+    static func stop() {
+        #if os(iOS)
+        rigidGen.impactOccurred(intensity: 0.65)
+        #else
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .default)
+        #endif
+    }
+
+    /// Warm completion feedback when an agent finishes working or a copy/export/save succeeds.
+    static func success() {
+        #if os(iOS)
+        notifyGen.notificationOccurred(.success)
+        #else
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .default)
+        #endif
+    }
+
+    /// Gentle nudge when an agent needs your approval or input.
+    static func attention() {
+        #if os(iOS)
+        mediumGen.impactOccurred(intensity: 0.65)
+        #else
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+        #endif
+    }
+
+    static func warning() {
+        #if os(iOS)
+        notifyGen.notificationOccurred(.warning)
+        #else
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+        #endif
+    }
+
+    static func error() {
+        #if os(iOS)
+        notifyGen.notificationOccurred(.error)
+        #else
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+        #endif
+    }
+}
+
+/// Decides whether a `working` transition (`true -> false`) represents a completed turn worth a
+/// subtle completion haptic, ignoring brief scan flickers, manual stops, or incoming prompts.
+struct CompletionHaptic: Equatable, Sendable {
+    var startedAt: Date?
+    var suppressedUntil: Date?
+
+    mutating func update(working: Bool, hasPrompt: Bool, isActive: Bool, now: Date = .now) -> Bool {
+        if working {
+            if startedAt == nil { startedAt = now }
+            return false
+        }
+        guard let started = startedAt else { return false }
+        startedAt = nil
+        if let suppressedUntil, now < suppressedUntil { return false }
+        guard isActive, !hasPrompt else { return false }
+        return now.timeIntervalSince(started) >= 1.5
+    }
+
+    mutating func suppress(for seconds: TimeInterval = 3, now: Date = .now) {
+        suppressedUntil = now.addingTimeInterval(seconds)
+        startedAt = nil
     }
 }
 

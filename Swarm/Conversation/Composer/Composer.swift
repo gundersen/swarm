@@ -10,14 +10,15 @@ struct Composer: View {
     @State private var showsCamera = false
     @State private var showsExpandedEditor = false
     @AppStorage(DefaultsKey.checkPersonalData) private var checksPersonalData = true
+    @AppStorage(DefaultsKey.sendWithReturn) private var sendWithReturn = false
 
     /// One row (attach, text, mic, send) for the strip between a half-folded Duo's crease and the keyboard.
     @Environment(\.composerSingleRow) private var compact
 
     private let control = ChatStyle.control
 
-    init(model: ComposerModel) {
-        _model = State(initialValue: model)
+    init(conversation: Conversation) {
+        _model = State(initialValue: ComposerModel(conversation: conversation))
     }
 
     private var conversation: Conversation { model.conversation }
@@ -36,8 +37,11 @@ struct Composer: View {
                     .transition(.opacity)
             }
             if !model.commands.matches.isEmpty {
-                SlashCommandList(picker: model.commands, complete: model.complete)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                SlashCommandList(picker: model.commands) { cmd in
+                    Haptics.selection()
+                    model.complete(cmd)
+                }
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             if !model.attachments.isEmpty {
                 attachmentStrip
@@ -66,7 +70,12 @@ struct Composer: View {
         }
         .padding(Space.s)
         .overlay(alignment: .topTrailing) {
-            if worthExpanding { ComposerExpandButton { showsExpandedEditor = true } }
+            if worthExpanding {
+                ComposerExpandButton {
+                    Haptics.tap()
+                    showsExpandedEditor = true
+                }
+            }
         }
         .animation(Motion.quick, value: worthExpanding)
         .animation(Motion.quick, value: model.personalData.found?.redactedText)
@@ -77,11 +86,6 @@ struct Composer: View {
         .onChange(of: conversation.slashCommands) { model.matchCommands() }
         .onAppear {
             model.restoreDraft()
-            #if os(macOS)
-            // Opening a session puts the cursor in the field, so you can type without clicking it.
-            model.focusYields = true
-            model.focused = true
-            #endif
             #if DEBUG
             debugDraft()
             #endif
@@ -106,6 +110,7 @@ struct Composer: View {
         .onDisappear { model.saveDraft() }
         .onChange(of: conversation.suggestion, initial: true) { model.suggestionChanged() }
         .onChange(of: conversation.working) { model.workingChanged() }
+        .onChange(of: conversation.prompt) { model.promptChanged() }
         .background {
             Color.clear
                 .glassEffect(.regular.interactive(), in: .rounded(ChatStyle.cardRadius))
@@ -125,8 +130,6 @@ struct Composer: View {
         .animation(Motion.quick, value: model.showsStop)
         .animation(Motion.quick, value: model.sendError)
         .animation(Motion.quick, value: model.attachments.items)
-        .sensoryFeedback(.impact(weight: .light), trigger: model.hapticTrigger)
-        .sensoryFeedback(.warning, trigger: model.nudge)
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             photos = []
@@ -138,6 +141,7 @@ struct Composer: View {
 
     /// Return makes a new line, or sends one of the agent's commands; the button or Command-Return sends.
     private var field: some View {
+        #if os(macOS)
         ComposerTextView(text: $model.draft, focused: $model.focused, placeholder: model.placeholder,
                          font: .systemFont(ofSize: ChatStyle.draftSize),
                          onPasteImage: { image in model.add(image) },
@@ -146,10 +150,25 @@ struct Composer: View {
                          completion: model.commands.highlighted.map { "/\($0.name) " },
                          onListKey: { model.commandKey($0, send: send) },
                          returnSends: model.returnSends,
-                         focusYields: model.focusYields,
+                         sendWithReturn: sendWithReturn,
+                         autoFocus: true,
                          marks: checksPersonalData ? model.personalData.marks(in: model.draft) : [],
                          markColor: model.personalData.markColor)
             .frame(maxWidth: .infinity, alignment: .topLeading)
+        #else
+        ComposerTextView(text: $model.draft, focused: $model.focused, placeholder: model.placeholder,
+                         font: .systemFont(ofSize: ChatStyle.draftSize),
+                         onPasteImage: { image in model.add(image) },
+                         onSubmit: { if model.canSend { send() } },
+                         suggestion: model.suggestion,
+                         completion: model.commands.highlighted.map { "/\($0.name) " },
+                         onListKey: { model.commandKey($0, send: send) },
+                         returnSends: model.returnSends,
+                         sendWithReturn: sendWithReturn,
+                         marks: checksPersonalData ? model.personalData.marks(in: model.draft) : [],
+                         markColor: model.personalData.markColor)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        #endif
     }
 
     /// Personal data found, the microphone, then Send or Stop.
@@ -225,7 +244,6 @@ struct Composer: View {
         Task {
             try? await Task.sleep(for: .seconds(1))
             if expand { showsExpandedEditor = true; return }
-            model.focusYields = false
             model.focused = true
             guard DebugFlag.hideKeyboard.isSet else { return }
             try? await Task.sleep(for: .seconds(3))

@@ -41,7 +41,13 @@ struct TmuxSession: Codable, Hashable, Identifiable, Sendable {
     var hostLabel: String { socket.map { "\(host)·\($0)" } ?? host }
 
     /// The agent in this session, by its process or, while it runs a tool, by its registry's record.
-    var agent: (any AgentPlugin)? { Agents.plugin(forProcess: command) ?? run.flatMap { Agents.plugin($0.kind) } }
+    var agent: (any AgentPlugin)? {
+        let byProcess = Agents.plugin(forProcess: command)
+        let byRun = run.flatMap { Agents.plugin($0.kind) }
+        // A run of an agent inside another, such as Desert Ant inside Pi, is the inner agent's.
+        if let byRun, byProcess == nil || byRun.runsInside?.agent == byProcess?.kind { return byRun }
+        return byProcess
+    }
 
     var isAgent: Bool { agent != nil }
 
@@ -69,22 +75,27 @@ struct TmuxSession: Codable, Hashable, Identifiable, Sendable {
     /// What's new from the session in a line: the agent's last reply, from its transcript, else the
     /// latest words on its screen.
     var news: String? {
+        if let notice = screen.notice?.trimmingCharacters(in: .whitespacesAndNewlines), !notice.isEmpty { return notice }
         if let reply = run?.lastReply?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty { return reply }
         return informativeHeadline
     }
 
+    private static let boxDrawing = NSRegularExpression.fixed(#"[─━—_=\-│┃╭╮╰╯]{3,}"#)
+    private static let multiSpace = NSRegularExpression.fixed(#"\s{2,}"#)
+    private static let homePrefix = NSRegularExpression.fixed(#"^/(Users|home)/[^/]+"#)
+    private static let userAtHost = NSRegularExpression.fixed(#"^[\w.-]+@[\w.-]+([\s:]|$)"#)
+
     var informativeHeadline: String? {
         guard let raw = screen.headline else { return nil }
         let words = String(String.UnicodeScalarView(raw.unicodeScalars.filter { $0.properties.generalCategory != .privateUse }))
-        let h = words.replacingOccurrences(of: #"[─━—_=\-│┃╭╮╰╯]{3,}"#, with: " ", options: .regularExpression)
-            .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        let h = Self.multiSpace.replacing(in: Self.boxDrawing.replacing(in: words, with: " "), with: " ")
             .trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: "—–-:|·─━")))
         guard h.unicodeScalars.filter({ CharacterSet.letters.contains($0) }).count >= 3 else { return nil }
         let lower = h.lowercased()
-        let home = path.replacingOccurrences(of: #"^/(Users|home)/[^/]+"#, with: "~", options: .regularExpression)
+        let home = Self.homePrefix.replacing(in: path, with: "~")
         let repeats = [name, host, hostLabel, path, home, (path as NSString).lastPathComponent].map { $0.lowercased() }
         if repeats.contains(lower) { return nil }
-        if h.range(of: #"^[\w.-]+@[\w.-]+([\s:]|$)"#, options: .regularExpression) != nil { return nil }
+        if Self.userAtHost.matches(h) { return nil }
         if let last = h.last, "$%#❯>".contains(last), h.count < 80 { return nil }
         if !h.contains(" ") && h.count <= 32 { return nil }
         // Claude's tool output, such as a command it ran, isn't something it said.
@@ -113,4 +124,11 @@ struct AgentRun: Codable, Hashable, Sendable {
     var lastMessage: Date?
     /// The first line of the agent's last reply, from its transcript.
     var lastReply: String? = nil
+    /// For an agent whose terminal can open its other conversations (agy's Agent View): the
+    /// conversation the run started with, and its title when another is open now.
+    var home: String? = nil
+    var homeTitle: String? = nil
+
+    /// Whether the terminal shows another conversation than the one the run started with.
+    var awayFromHome: Bool { home.map { !$0.isEmpty && $0 != conversation } ?? false }
 }

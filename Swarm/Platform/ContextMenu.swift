@@ -4,12 +4,13 @@ import MarkdownUI
 import AppKit
 #endif
 
-/// One item of a view's right-click or long-press menu.
+/// One item of a view's right-click or long-press menu (or a submenu when `children` is non-empty).
 struct MenuAction: Identifiable {
     let id = UUID()
     let title: String
     let symbol: String
     var destructive = false
+    var children: [MenuAction] = []
     let action: () -> Void
 
     init(_ title: String, symbol: String, destructive: Bool = false, action: @escaping () -> Void) {
@@ -17,6 +18,13 @@ struct MenuAction: Identifiable {
         self.symbol = symbol
         self.destructive = destructive
         self.action = action
+    }
+
+    init(_ title: String, symbol: String, children: [MenuAction]) {
+        self.title = title
+        self.symbol = symbol
+        self.children = children
+        self.action = {}
     }
 }
 
@@ -32,11 +40,30 @@ extension View {
         modifier(MenuRegionModifier(items: items, highlights: true))
         #else
         contextMenu {
-            ForEach(items()) { item in
-                Button(item.title, systemImage: item.symbol, role: item.destructive ? .destructive : nil, action: item.action)
-            }
+            MenuActionList(items: items())
         }
         #endif
+    }
+
+    /// Same as `menu(_:)`, with a custom lifted preview on iPhone and iPad so transparent or
+    /// tall messages frame cleanly in a bounded card instead of floating over the composer.
+    @ViewBuilder
+    func menu<Preview: View>(enabled: Bool = true,
+                             _ items: @escaping () -> [MenuAction],
+                             @ViewBuilder preview: () -> Preview) -> some View {
+        if enabled {
+            #if os(macOS)
+            modifier(MenuRegionModifier(items: items, highlights: true))
+            #else
+            contextMenu {
+                MenuActionList(items: items())
+            } preview: {
+                preview()
+            }
+            #endif
+        } else {
+            self
+        }
     }
 
     /// A right-click menu on the Mac only, for a part of a view, such as a code block, whose
@@ -51,23 +78,63 @@ extension View {
     }
 }
 
-/// Copy as Text and Copy as Markdown, for a message written in Markdown, then a Copy for each
-/// file path and bit of inline code in it: a right-click can't tell which word it's on, so the
-/// menu names each one.
-enum MessageCopy {
-    static func items(_ markdown: String) -> [MenuAction] {
-        [MenuAction("Copy as Text", symbol: "doc.on.doc") { Pasteboard.string = plainText(markdown) },
-         MenuAction("Copy as Markdown", symbol: "text.document") { Pasteboard.string = markdown }]
-            + FileLinks.copyables(in: markdown).map(item)
-    }
+#if !os(macOS)
+private struct MenuActionList: View {
+    let items: [MenuAction]
 
-    private static func item(_ copyable: FileLinks.Copyable) -> MenuAction {
-        switch copyable {
-        case .path(let path):
-            MenuAction("Copy \(shortened(path))", symbol: "doc") { Pasteboard.string = path }
-        case .code(let code):
-            MenuAction("Copy \(shortened(code))", symbol: "chevron.left.forwardslash.chevron.right") { Pasteboard.string = code }
+    var body: some View {
+        ForEach(items) { item in
+            if item.children.isEmpty {
+                if item.destructive {
+                    // Explicit tint so ancestor tints (app accent or selectableTextTint) never recolor menu symbols.
+                    Button(item.title, systemImage: item.symbol, role: .destructive, action: item.action)
+                        .tint(Theme.destructive)
+                } else {
+                    Button(item.title, systemImage: item.symbol, action: item.action)
+                        .tint(.primary)
+                }
+            } else {
+                Menu(item.title, systemImage: item.symbol) {
+                    MenuActionList(items: item.children)
+                }
+                .tint(.primary)
+            }
         }
+    }
+}
+#endif
+
+/// Streamlined copy and share menu for a message: top-level Copy (rich text with plain-text
+/// fallback), a compact Copy As submenu, and an optional Share submenu (Save to Files / Share Sheet).
+enum MessageCopy {
+    static func items(_ markdown: String,
+                      copyAsImage: (() -> Void)? = nil,
+                      shareAsImage: (() -> Void)? = nil,
+                      shareAsMarkdown: (() -> Void)? = nil) -> [MenuAction] {
+        var copyAs: [MenuAction] = [
+            MenuAction("Plain Text", symbol: "doc.plaintext") { Pasteboard.string = plainText(markdown) },
+            MenuAction("Markdown", symbol: "text.document") { Pasteboard.string = markdown },
+        ]
+        if let copyAsImage {
+            copyAs.append(MenuAction("Image", symbol: "photo", action: copyAsImage))
+        }
+        var actions: [MenuAction] = [
+            MenuAction("Copy", symbol: "doc.on.doc") { Pasteboard.setMarkdownRichText(markdown) },
+            MenuAction("Copy As", symbol: "square.on.square", children: copyAs),
+        ]
+        var share: [MenuAction] = []
+        if let shareAsImage {
+            share.append(MenuAction("Image…", symbol: "photo", action: shareAsImage))
+        }
+        if let shareAsMarkdown {
+            share.append(MenuAction("Markdown…", symbol: "text.document", action: shareAsMarkdown))
+        }
+        if share.count == 1, let single = share.first {
+            actions.append(MenuAction("Share…", symbol: "square.and.arrow.up", action: single.action))
+        } else if !share.isEmpty {
+            actions.append(MenuAction("Share", symbol: "square.and.arrow.up", children: share))
+        }
+        return actions
     }
 
     /// One line of at most 50 characters, cut in the middle, where a path's least telling part is.
@@ -212,14 +279,21 @@ private struct MenuRegion: NSViewRepresentable {
         return item
     }
 
-    /// A menu item that runs a `MenuAction`.
+    /// A menu item that runs a `MenuAction`, or opens a submenu when `children` is non-empty.
     private final class MenuItem: NSMenuItem {
         private let run: () -> Void
 
         init(_ item: MenuAction) {
             run = item.action
-            super.init(title: item.title, action: #selector(runAction), keyEquivalent: "")
-            target = self
+            super.init(title: item.title, action: item.children.isEmpty ? #selector(runAction) : nil, keyEquivalent: "")
+            if item.children.isEmpty {
+                target = self
+            } else {
+                let sub = NSMenu()
+                sub.autoenablesItems = false
+                for child in item.children { sub.addItem(MenuItem(child)) }
+                submenu = sub
+            }
             image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)
         }
 
