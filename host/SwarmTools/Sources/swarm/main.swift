@@ -190,7 +190,9 @@ case let .send(target, text):
 case .open(var path):
     guard pane != nil else { fail("open shows a file in this tmux session's Files panel; run it inside one") }
     if !path.hasPrefix("/") { path = FileManager.default.currentDirectoryPath + "/" + path }
+    path = OpenPath.clean(path)
     guard FileManager.default.fileExists(atPath: path) else { fail("no file or folder at \(path)") }
+    guard access(path, R_OK) == 0 else { fail("can't read \(path)") }
     guard let name = mySession else { exit(1) }
     do {
         try CommandsLine.append(CommandsLine.make(at: now(), session: key(name), verb: "open", argument: path), paths: paths)

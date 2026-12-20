@@ -95,6 +95,15 @@ struct MessageTextTests {
         #expect(MessageBody.paragraphs(of: quoted) == [quoted])
     }
 
+    @Test func aFileURLInAReplyOpensAsItsPath() throws {
+        let tmp = try #require(URL(string: "file:///var/folders/z5/abc/T/compare%20candidate.html"))
+        #expect(FileLinks.path(of: tmp) == "/var/folders/z5/abc/T/compare candidate.html")
+        #expect(FileLinks.path(of: try #require(URL(string: "file://localhost/tmp/a.md"))) == "/tmp/a.md")
+        #expect(FileLinks.path(of: try #require(URL(string: "file:///tmp//x/../a.md"))) == "/tmp/a.md")
+        // Another machine's file isn't on the session's host.
+        #expect(FileLinks.path(of: try #require(URL(string: "file://server/share/a.md"))) == nil)
+    }
+
     // MARK: - Inline markdown
 
     @Test func inlineMarkdownKeepsLineBreaksAndStyles() throws {
